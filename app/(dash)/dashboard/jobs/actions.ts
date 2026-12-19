@@ -11,6 +11,7 @@ import { CLOSE_REASONS, END_REASONS } from '@/lib/placements/options'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { normalizeFormData, parseJobFields, toAiFields } from '@/lib/jobs/fields'
 import { writePost } from '@/lib/ai/provider'
+import { fieldsOfJob, numberThePost } from '@/lib/jobs/write'
 import { leadPhone } from '@/lib/leads/to-job'
 import { notReachedSentence, type ReachState } from '@/lib/action-state'
 import type { ActionState } from '@/components/ui/action-form'
@@ -38,6 +39,9 @@ export async function createJob(_prev: FormState, formData: FormData): Promise<F
       gender_pref: values.genderPref,
       starts_on: values.startsOn,
       notes: values.notes,
+      landmark: values.landmark,
+      school: values.school,
+      requirement: values.requirement,
       commission_percent: values.commissionPercent,
       body: draft.body,
       generated_by: draft.generatedBy,
@@ -48,6 +52,7 @@ export async function createJob(_prev: FormState, formData: FormData): Promise<F
     .single()
 
   if (error) return { errors: { form: error.message } }
+  await numberThePost(data.id)
 
   revalidatePath('/dashboard/jobs')
   redirect(`/dashboard/jobs/${data.id}`)
@@ -62,19 +67,7 @@ export async function regenerateJob(formData: FormData): Promise<void> {
   const { data: job, error } = await db.from('job_posts').select('*').eq('id', id).single()
   if (error || !job) return
 
-  const draft = await writePost({
-    subject: job.subject,
-    grade: job.grade,
-    area: job.area,
-    daysPerWeek: job.days_per_week,
-    hoursPerSession: job.hours_per_session,
-    rateAmount: Number(job.rate_amount),
-    ratePeriod: job.rate_period,
-    genderPref: job.gender_pref,
-    startsOn: job.starts_on,
-    notes: job.notes,
-    commissionPercent: Number(job.commission_percent),
-  })
+  const draft = await writePost(fieldsOfJob(job))
 
   await db
     .from('job_posts')
@@ -408,12 +401,15 @@ export async function updateJob(_prev: FormState, formData: FormData): Promise<F
     gender_pref: values.genderPref,
     starts_on: values.startsOn,
     notes: values.notes,
+    landmark: values.landmark,
+    school: values.school,
+    requirement: values.requirement,
     commission_percent: values.commissionPercent,
     approved_at: null,
   }
 
   const rewrite = !job.body_edited
-  const draft = rewrite ? await writePost(toAiFields(values)) : null
+  const draft = rewrite ? await writePost({ ...toAiFields(values), jobNumber: id }) : null
 
   const { error } = await db
     .from('job_posts')

@@ -1,4 +1,5 @@
 import { writePost } from '@/lib/ai/provider'
+import { numberThePost } from '@/lib/jobs/write'
 import { requireOperator } from '@/lib/auth/operator'
 import { newExpiry } from '@/lib/jobs/expiry'
 import { toAiFields } from '@/lib/jobs/fields'
@@ -150,5 +151,6 @@ export async function makeJobFromLead(leadId: number, operatorId: string): Promi
 
   const row = (data as { job_post_id: number; created: boolean }[] | null)?.[0]
   if (!row) return { ok: false, error: 'That lead was not found.' }
+  if (row.created) await numberThePost(row.job_post_id)
   return { ok: true, jobId: row.job_post_id, created: row.created }
 }

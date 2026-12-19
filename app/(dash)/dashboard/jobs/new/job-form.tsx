@@ -41,6 +41,9 @@ export type JobDefaults = {
   genderPref: string
   startsOn: string | null
   notes: string | null
+  landmark: string | null
+  school: string | null
+  requirement: string | null
   commissionPercent: number
 }
 
@@ -73,11 +76,20 @@ export function JobForm({
       */}
       <div className="grid grid-cols-2 gap-4">
         <Field label="Grade" error={e.grade}>
-          <input name="grade" defaultValue={initial?.grade} className={input} placeholder="Grade 9" required />
+          <input name="grade" defaultValue={initial?.grade} className={input} placeholder="Grade 1 and Grade 4" required />
         </Field>
         <Field label="Area" error={e.area}>
           <input name="area" defaultValue={initial?.area} className={input} placeholder="Bole" list="job-areas" required />
           <datalist id="job-areas">{DEFAULT_AREAS.map((a) => <option key={a} value={a} />)}</datalist>
+        </Field>
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Landmark" hint="optional, tutors see it" error={e.landmark}>
+          <input name="landmark" maxLength={120} defaultValue={initial?.landmark ?? undefined} className={input} placeholder="Behind Bole Sub-City Office" />
+        </Field>
+        <Field label="School" hint="optional, tutors see it" error={e.school}>
+          <input name="school" maxLength={80} defaultValue={initial?.school ?? undefined} className={input} placeholder="International school" />
         </Field>
       </div>
 
@@ -101,7 +113,7 @@ export function JobForm({
         <Field label="Days per week" error={e.daysPerWeek}>
           <input name="daysPerWeek" type="number" min={1} max={7} defaultValue={initial?.daysPerWeek ?? 3} className={input} required />
         </Field>
-        <Field label="Hours" hint="optional" error={e.hoursPerSession}>
+        <Field label="Hours per day" hint="optional" error={e.hoursPerSession}>
           <input name="hoursPerSession" type="number" step="0.5" min={0.5} max={12} defaultValue={initial?.hoursPerSession ?? undefined} className={input} />
         </Field>
       </div>
@@ -135,8 +147,12 @@ export function JobForm({
         </Field>
       </div>
 
+      <Field label="Requirement" hint="optional, tutors see it" error={e.requirement}>
+        <input name="requirement" maxLength={200} defaultValue={initial?.requirement ?? undefined} className={input} placeholder="Teaching education background" />
+      </Field>
+
       <Field label="Note for the post" hint="optional, tutors see it" error={e.notes}>
-        <textarea name="notes" rows={2} maxLength={400} defaultValue={initial?.notes ?? undefined} className={input} placeholder="Exam preparation, evenings only." />
+        <textarea name="notes" rows={2} maxLength={400} defaultValue={initial?.notes ?? undefined} className={input} placeholder="The students speak only English." />
       </Field>
 
       {e.form && <p className="text-sm font-semibold text-red-700" role="alert">{e.form}</p>}

@@ -17,18 +17,20 @@ const RATE_LABEL: Record<JobFields['ratePeriod'], string> = {
 
 const GENDER_LABEL: Record<JobFields['genderPref'], string | null> = {
   any: null,
-  female: 'Female tutor',
-  male: 'Male tutor',
+  female: 'Female tutors only',
+  male: 'Male tutors only',
 }
 
-/** 4500 → "4,500". Birr amounts get read aloud over the phone; grouping helps. */
-function money(amount: number): string {
-  const rounded = Math.round(amount * 100) / 100
-  return rounded.toLocaleString('en-US', {
-    minimumFractionDigits: rounded % 1 === 0 ? 0 : 2,
-    maximumFractionDigits: 2,
-  })
-}
+/** The agency quotes a month as four weeks. The bill counts the real lessons. */
+const WEEKS_QUOTED = 4
+
+/** What the bot asks for, so nobody starts without it. */
+const PAPERS = [
+  'Degree or diploma certificate',
+  'Grade 10 and Grade 12 exam results',
+  'University transcript (if available)',
+  'Teaching training certificate (if available)',
+]
 
 function humanDate(iso?: string | null): string | null {
   if (!iso) return null
@@ -52,37 +54,58 @@ function line(label: string, value: string | null): string | null {
  * comes out of it. Advertising the parent's number and revealing the smaller
  * one at the commission step would read as bait.
  */
-function payLine(fields: JobFields): string {
+function payCents(fields: JobFields): number {
   const percent = fields.commissionPercent
-  if (percent == null || percent <= 0) return money(fields.rateAmount)
-  return formatEtb(split(fields.rateAmount, percent).netCents)
+  if (percent == null || percent <= 0) return toCents(fields.rateAmount)
+  return split(fields.rateAmount, percent).netCents
+}
+
+/** Null when it cannot be worked out, or when the pay is monthly already. */
+function monthlyTotal(fields: JobFields): string | null {
+  const perLesson =
+    fields.ratePeriod === 'per_session' ? 1
+    : fields.ratePeriod === 'per_hour' ? fields.hoursPerSession ?? 0
+    : 0
+  if (perLesson <= 0) return null
+  const cents = Math.round(payCents(fields) * perLesson * fields.daysPerWeek * WEEKS_QUOTED)
+  return `about ${formatEtb(cents)} ETB (${WEEKS_QUOTED} weeks)`
+}
+
+function scheduleLine(fields: JobFields): string {
+  const days = `${fields.daysPerWeek} day${fields.daysPerWeek === 1 ? '' : 's'} per week`
+  const hours = fields.hoursPerSession
+  return hours ? `${days}, ${hours} hour${hours === 1 ? '' : 's'} per day` : days
 }
 
 export function writePostTemplate(fields: JobFields): PostDraft {
-  const hours = fields.hoursPerSession
   const notes = fields.notes?.trim() || null
 
-  // Most posts are for a grade, not a subject. "Tutor needed — All subjects"
-  // buries the one thing a reader is scanning for, so the grade leads and the
-  // Grade line goes, rather than saying it twice.
+  // Most posts are for a grade, not a subject. "Now hiring: All subjects"
+  // buries the one thing a reader is scanning for, so the grade leads.
   const everySubject = fields.subject.trim().toLowerCase() === ALL_SUBJECTS.toLowerCase()
+  const headline = everySubject ? `${fields.grade}, all subjects` : `${fields.subject}, ${fields.grade}`
 
   const body = [
-    everySubject
-      ? `📚 Tutor needed — ${fields.grade}, all subjects`
-      : `📚 Tutor needed — ${fields.subject}`,
+    `📣 JOB ALERT – MISALE TUTORS${fields.jobNumber ? ` | JOB ${fields.jobNumber}` : ''}`,
     '',
-    everySubject ? null : line('Grade:', fields.grade),
-    line('Area:', fields.area),
-    line('Days per week:', String(fields.daysPerWeek)),
-    hours ? line('Per session:', `${hours} hour${hours === 1 ? '' : 's'}`) : null,
-    line('Pay:', `${payLine(fields)} ETB ${RATE_LABEL[fields.ratePeriod]}`),
-    line('Preferred:', GENDER_LABEL[fields.genderPref]),
-    line('Starts:', humanDate(fields.startsOn)),
+    `🟢 Now hiring: ${headline}`,
+    '',
+    line('📍 Location:', [fields.area, fields.landmark?.trim()].filter(Boolean).join(', ')),
+    line('🏫 School:', fields.school?.trim() || null),
+    line('🎓 Grade:', fields.grade),
+    line('📚 Subjects:', fields.subject),
+    line('✅ Requirement:', fields.requirement?.trim() || null),
+    line('👤 Preference:', GENDER_LABEL[fields.genderPref]),
+    line('🗓 Schedule:', scheduleLine(fields)),
+    line('💰 Payment:', `${formatEtb(payCents(fields))} ETB ${RATE_LABEL[fields.ratePeriod]}`),
+    line('📅 Monthly total:', monthlyTotal(fields)),
+    line('🚀 Starts:', humanDate(fields.startsOn)),
     '',
     notes,
     notes ? '' : null,
-    'Tap the button below to apply.',
+    '📨 How to apply',
+    'Tap the button below to apply. Have photos of these ready:',
+    ...PAPERS.map((p) => `• ${p}`),
   ]
     .filter((l): l is string => l !== null)
     .join('\n')

@@ -21,6 +21,9 @@ export const jobFieldsSchema = z.object({
     .optional()
     .nullable(),
   notes: z.string().trim().max(400).optional().nullable(),
+  landmark: z.string().trim().max(120).optional().nullable(),
+  school: z.string().trim().max(80).optional().nullable(),
+  requirement: z.string().trim().max(200).optional().nullable(),
   commissionPercent: z.coerce.number().min(0).max(99).default(20),
 })
 
@@ -67,6 +70,9 @@ export function toAiFields(values: JobFormValues): JobFields {
     genderPref: values.genderPref,
     startsOn: values.startsOn ?? null,
     notes: values.notes ?? null,
+    landmark: values.landmark ?? null,
+    school: values.school ?? null,
+    requirement: values.requirement ?? null,
     commissionPercent: values.commissionPercent,
   }
 }

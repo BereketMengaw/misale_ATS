@@ -24,7 +24,7 @@ export default async function EditJobPage({ params }: { params: Promise<{ id: st
 
   const { data: job } = await db
     .from('job_posts')
-    .select('id, subject, grade, area, days_per_week, hours_per_session, rate_amount, rate_period, gender_pref, starts_on, notes, commission_percent, body_edited, status')
+    .select('id, subject, grade, area, days_per_week, hours_per_session, rate_amount, rate_period, gender_pref, starts_on, notes, landmark, school, requirement, commission_percent, body_edited, status')
     .eq('id', jobId)
     .maybeSingle()
     .throwOnError()
@@ -83,6 +83,9 @@ export default async function EditJobPage({ params }: { params: Promise<{ id: st
           genderPref: job.gender_pref,
           startsOn: job.starts_on,
           notes: job.notes,
+          landmark: job.landmark,
+          school: job.school,
+          requirement: job.requirement,
           commissionPercent: Number(job.commission_percent),
         }}
       />

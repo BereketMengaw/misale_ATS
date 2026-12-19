@@ -1,5 +1,6 @@
 import { writePost } from '@/lib/ai/provider'
 import { newExpiry } from '@/lib/jobs/expiry'
+import { fieldsOfJob, numberThePost } from '@/lib/jobs/write'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { deriveSchedule, isValidSchedule, type Schedule } from './schedule'
 
@@ -115,13 +116,7 @@ export async function replacementJob(placementId: number, operatorId: string): P
   // Words he wrote himself are kept: he reads the draft before it goes out.
   const draft = job.body_edited
     ? null
-    : await writePost({
-        subject: job.subject, grade: job.grade, area: job.area,
-        daysPerWeek: job.days_per_week,
-        hoursPerSession: job.hours_per_session === null ? null : Number(job.hours_per_session),
-        rateAmount: Number(job.rate_amount), ratePeriod: job.rate_period, genderPref: job.gender_pref,
-        startsOn: null, notes: job.notes, commissionPercent: Number(job.commission_percent),
-      })
+    : await writePost({ ...fieldsOfJob(job), startsOn: null, jobNumber: null })
 
   const { data, error } = await db.rpc('replace_placement', {
     p_placement_id: placementId,
@@ -134,5 +129,6 @@ export async function replacementJob(placementId: number, operatorId: string): P
 
   const row = (data as { job_post_id: number; created: boolean }[])[0]
   if (!row) return { ok: false, error: 'That placement was not found.' }
+  if (row.created) await numberThePost(row.job_post_id)
   return { ok: true, jobId: row.job_post_id, created: row.created }
 }

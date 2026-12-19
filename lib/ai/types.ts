@@ -10,6 +10,14 @@ export type JobFields = {
   genderPref: 'any' | 'female' | 'male'
   startsOn?: string | null
   notes?: string | null
+  /** Where in the area: "Behind Bole Sub-City Office". */
+  landmark?: string | null
+  /** "International school". The kind, or the name if the family agreed to it. */
+  school?: string | null
+  /** What a tutor must have: "Teaching education background". */
+  requirement?: string | null
+  /** Shown as "JOB 6". Unknown until the job is saved. */
+  jobNumber?: number | null
   /** The agency's share, taken out of the advertised rate. */
   commissionPercent?: number | null
 }

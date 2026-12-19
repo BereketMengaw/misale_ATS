@@ -12,7 +12,7 @@ import {
 import { POST as websiteRequest } from '@/app/api/leads/route'
 import { GET as keepalive } from '@/app/api/keepalive/route'
 import { generateInvoices, queueAllInvoices, queueInvoice } from '@/app/(dash)/dashboard/money/actions'
-import { endPlacement, hire, presentTop, setSchedule } from '@/app/(dash)/dashboard/jobs/actions'
+import { createJob, endPlacement, hire, presentTop, setSchedule } from '@/app/(dash)/dashboard/jobs/actions'
 import * as leadActions from '@/app/(dash)/dashboard/leads/actions'
 import * as settingsActions from '@/app/(dash)/dashboard/settings/actions'
 import { getBot } from '@/lib/bot/bot'
@@ -24,7 +24,7 @@ import { planMonths } from '@/lib/invoices/service'
 import { parentBotCopy } from '@/lib/messaging/parent-bot'
 import { openQuitNotices } from '@/lib/notices/service'
 import { ingestSms } from '@/lib/payments/service'
-import { endPlacementOn } from '@/lib/placements/service'
+import { endPlacementOn, replacementJob } from '@/lib/placements/service'
 import { applicantsFor } from '@/lib/scoring/board'
 import { previewPool } from '@/lib/talent/service'
 import { discoveredChats } from '@/lib/telegram/discovered'
@@ -259,6 +259,28 @@ describe('4. part months', () => {
     await newInvoice(p, '2019-07')
     expect((await queueAllInvoices({}, form({ period: '2019-07' }))).left).toHaveLength(1)
     expect((await draft(p.id, '2019-07')).status).toBe('draft')
+  })
+})
+
+describe('job posts', () => {
+  it('carry the new answers and the number, and a replacement job keeps them', async () => {
+    await createJob({}, form({
+      subject: 'All subjects', grade: 'Grade 1 and Grade 4', area: 'ZZR-TEST', landmark: 'ZZR behind the office',
+      school: 'International school', requirement: 'Teaching education', daysPerWeek: 3, hoursPerSession: 2,
+      rateAmount: 400, ratePeriod: 'per_hour', genderPref: 'female', commissionPercent: 0,
+    }))
+    const job = await row('select id::int, body, landmark, school, requirement from job_posts where landmark = $1', ['ZZR behind the office'])
+    expect(job).toMatchObject({ school: 'International school', requirement: 'Teaching education' })
+    expect(job.body).toContain(`| JOB ${job.id}\n`)
+    expect(job.body).toContain('Location: ZZR-TEST, ZZR behind the office')
+
+    const p = await newPlacement()
+    await sql.query('update placements set job_post_id = $1 where id = $2', [job.id, p.id])
+    const made = await replacementJob(p.id, operator.id)
+    if (!made.ok) throw new Error(made.error)
+    const copy = await row('select body, landmark, school, requirement from job_posts where id = $1', [made.jobId])
+    expect(copy).toMatchObject({ landmark: job.landmark, school: job.school, requirement: job.requirement })
+    expect(copy.body).toContain(`| JOB ${made.jobId}\n`)
   })
 })
 
