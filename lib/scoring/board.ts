@@ -21,6 +21,8 @@ export type Applicant = {
   candidateId: number
   chatId: number | null
   status: string
+  /** Picked, but Telegram could not deliver the question. Not asked: `status` stays 'applied'. */
+  notReached: boolean
   appliedAt: string
   name: string
   phone: string | null
@@ -34,6 +36,7 @@ export type Applicant = {
 type Row = {
   id: number
   status: string
+  not_reached_at: string | null
   created_at: string
   candidate_id: number
   candidates: {
@@ -78,7 +81,7 @@ export async function applicantsFor(jobId: number): Promise<Applicant[]> {
   const { data } = await db
     .from('applications')
     .select(
-      'id, status, created_at, candidate_id, ' +
+      'id, status, not_reached_at, created_at, candidate_id, ' +
         'candidates(id, chat_id, full_name, phone, area, subjects, grades, availability, experience, education, gender, rating, completeness, cv_path), ' +
         'post_publications(channels(title))',
     )
@@ -98,11 +101,14 @@ export async function applicantsFor(jobId: number): Promise<Applicant[]> {
     .filter((row): row is Row & { candidates: NonNullable<Row['candidates']> } => row.candidates !== null)
     .map((row) => {
       const c = row.candidates
+      const notReached = row.not_reached_at !== null && ['applied', 'shortlisted'].includes(row.status)
       return {
         applicationId: row.id,
         candidateId: c.id,
         chatId: c.chat_id,
-        status: row.status,
+        // Still 'shortlisted' only if the run died between picking and sending.
+        status: notReached ? 'applied' : row.status,
+        notReached,
         appliedAt: row.created_at,
         name: c.full_name ?? 'Unnamed',
         phone: c.phone,

@@ -3,6 +3,8 @@
 import { approveAndPost, closeJob } from '@/app/(dash)/dashboard/jobs/actions'
 import { Button } from '@/components/ui/button'
 import { FormMessage, useKeptForm } from '@/components/ui/form'
+import type { ActionState } from '@/components/ui/action-form'
+import { useShowResult } from '@/components/ui/show-result'
 import { CLOSE_REASONS } from '@/lib/placements/options'
 
 /** Ends a job nobody was hired for. Its channel posts change, so it asks first. */
@@ -38,15 +40,21 @@ export function CloseJobForm({ jobId, posts, asked, retry = false }: {
   )
 }
 
-/** Approve and publish together: the two taps he makes most. */
-export function ApproveAndPost({ jobId, channels }: {
-  jobId: number; channels: { id: number; title: string; kind: string }[]
+/** Approve and publish together: the two taps he makes most. Once approved, the same form posts to the channels left. */
+export function ApproveAndPost({ jobId, channels, label = 'Approve and post' }: {
+  jobId: number; channels: { id: number; title: string; kind: string }[]; label?: string
 }) {
-  const { state, form } = useKeptForm(approveAndPost, {})
+  const show = useShowResult()
+  // This form goes once every channel has its post, so the answer is kept elsewhere.
+  const { state, form } = useKeptForm(async (prev: ActionState, data: FormData) => {
+    const result = await approveAndPost(prev, data)
+    show(result)
+    return {}
+  }, {} as ActionState)
   return (
     <form {...form} className="space-y-3">
       <input type="hidden" name="id" value={jobId} />
-      <Button variant="next" size="lg" pendingLabel="Posting…" className="w-full sm:w-auto">Approve and post</Button>
+      <Button variant="next" size="lg" pendingLabel="Posting…" className="w-full sm:w-auto">{label}</Button>
       <fieldset>
         <legend className="text-sm text-neutral-600">It goes to:</legend>
         {channels.map((c) => (

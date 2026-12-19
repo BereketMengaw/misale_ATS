@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { requireOperator } from '@/lib/auth/operator'
-import { getBot } from '@/lib/bot/bot'
+import { botUsername } from '@/lib/bot/bot'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { parentConnectLink } from './connect'
 
@@ -25,6 +25,7 @@ export async function parentLinkFor(clientId: number): Promise<string | null> {
     .from('clients').select('connect_token, telegram_id').eq('id', clientId).maybeSingle().throwOnError()
   if (!client?.connect_token || client.telegram_id !== null) return null
 
-  const bot = await getBot()
-  return parentConnectLink(bot.botInfo.username, client.connect_token)
+  const username = await botUsername()
+  if (!username) throw new Error('The bot name is not known, because Telegram could not be reached.')
+  return parentConnectLink(username, client.connect_token)
 }

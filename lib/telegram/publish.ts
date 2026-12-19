@@ -1,9 +1,14 @@
 import { requireOperator } from '@/lib/auth/operator'
 import { InlineKeyboard, GrammyError } from 'grammy'
-import { getBot } from '@/lib/bot/bot'
+import { botUsername, getBot } from '@/lib/bot/bot'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { applyLink } from '@/lib/jobs/apply-link'
 import { fitsTelegram, manualPack } from '@/lib/jobs/post-body'
+import { allRows } from '@/lib/supabase/rows'
+import {
+  publicationReason, publicationState, UNKNOWN_POST, type PublicationRow, type PublicationState,
+} from './publication-state'
+import { send } from './send'
 
 export function applyButton(url: string): InlineKeyboard {
   return new InlineKeyboard().url('Apply', url)
@@ -77,15 +82,34 @@ export async function checkChannel(target: string): Promise<ChannelCheck> {
   }
 }
 
-type JobRow = { id: number; body: string; status: string }
-type ChannelRow = { id: number; title: string; chat_id: number | null; kind: string }
+type JobRow = { id: number; body: string; status: string; approved_at: string | null }
+type ChannelRow = { id: number; title: string; chat_id: number | null; kind: string; active: boolean }
 
 export type PublishOutcome = {
   channelId: number
   channelTitle: string
+  /** True only when it is there, or is his to post by hand. */
   ok: boolean
   method: 'bot' | 'manual'
+  state: PublicationState
   detail: string
+}
+
+async function loadJob(jobId: number): Promise<JobRow | null> {
+  const { data } = await supabaseAdmin()
+    .from('job_posts').select('id, body, status, approved_at').eq('id', jobId)
+    .maybeSingle<JobRow>().throwOnError()
+  // A closed job has nobody to apply to.
+  return data && ['draft', 'open'].includes(data.status) ? data : null
+}
+
+/** Names one unanswered send, so that saying "it is not there" is about that one. */
+const attemptOf = (p: PublicationRow): string => p.sending_at ?? 'first'
+
+/** A job is open once it is live anywhere, and not before. */
+async function openJob(jobId: number): Promise<void> {
+  await supabaseAdmin()
+    .from('job_posts').update({ status: 'open' }).eq('id', jobId).eq('status', 'draft').throwOnError()
 }
 
 /**
@@ -93,8 +117,7 @@ export type PublishOutcome = {
  *
  * The publication row is created BEFORE the send, because its id goes into the
  * Apply link — that is what attributes an applicant to a channel. A failed send
- * leaves the row with an `error` and no message_id, so retrying reuses the same
- * link rather than orphaning it.
+ * keeps its row, so sending again reuses the same link.
  */
 export async function publishJob(
   jobId: number,
@@ -102,138 +125,228 @@ export async function publishJob(
   operatorId: string | null,
 ): Promise<PublishOutcome[]> {
   const db = supabaseAdmin()
-
-  const { data: job } = await db
-    .from('job_posts')
-    .select('id, body, status')
-    .eq('id', jobId)
-    .maybeSingle<JobRow>()
-    .throwOnError()
-  // A closed job has nobody to apply to.
-  if (!job || !['draft', 'open'].includes(job.status)) return []
+  const job = await loadJob(jobId)
+  if (!job) return []
 
   const { data: channels } = await db
     .from('channels')
-    .select('id, title, chat_id, kind')
+    .select('id, title, chat_id, kind, active')
     .in('id', channelIds)
     .returns<ChannelRow[]>()
     .throwOnError()
-  if (!channels?.length) return []
 
-  const bot = await getBot()
   const outcomes: PublishOutcome[] = []
+  for (const channel of channels) outcomes.push(await postTo(job, channel, operatorId, null))
 
-  for (const channel of channels) {
-    const method = channel.kind === 'bot_admin' && channel.chat_id ? 'bot' : 'manual'
-
-    const { data: publication, error: rowError } = await db
-      .from('post_publications')
-      .upsert(
-        { job_post_id: job.id, channel_id: channel.id, method, posted_by: operatorId },
-        { onConflict: 'job_post_id,channel_id' },
-      )
-      .select('id, message_id')
-      .single()
-
-    if (rowError || !publication) {
-      outcomes.push({
-        channelId: channel.id,
-        channelTitle: channel.title,
-        ok: false,
-        method,
-        detail: rowError?.message ?? 'Could not record the publication.',
-      })
-      continue
-    }
-
-    if (method === 'manual') {
-      outcomes.push({
-        channelId: channel.id,
-        channelTitle: channel.title,
-        ok: true,
-        method,
-        detail: 'Copy pack ready — post it by hand, then mark it posted.',
-      })
-      continue
-    }
-
-    if (publication.message_id) {
-      outcomes.push({
-        channelId: channel.id,
-        channelTitle: channel.title,
-        ok: true,
-        method,
-        detail: 'Already posted.',
-      })
-      continue
-    }
-
-    if (!fitsTelegram(job.body)) {
-      const detail = `Too long for Telegram (${job.body.length}/4096). Shorten the post.`
-      await db.from('post_publications').update({ error: detail }).eq('id', publication.id)
-      outcomes.push({ channelId: channel.id, channelTitle: channel.title, ok: false, method, detail })
-      continue
-    }
-
-    // Claimed before sending: two taps both see "not posted yet", and a job
-    // posted twice cannot be unposted. A claim left by a crash lapses.
-    const { data: claimed } = await db
-      .from('post_publications')
-      .update({ sending_at: new Date().toISOString() })
-      .eq('id', publication.id)
-      .is('message_id', null)
-      .or(`sending_at.is.null,sending_at.lt.${new Date(Date.now() - 120_000).toISOString()}`)
-      .select('id')
-      .throwOnError()
-    if (!claimed?.length) {
-      outcomes.push({
-        channelId: channel.id, channelTitle: channel.title, ok: true, method, detail: 'Already being posted.',
-      })
-      continue
-    }
-
-    try {
-      const url = applyLink(bot.botInfo.username, job.id, publication.id)
-      const sent = await bot.api.sendMessage(channel.chat_id!, job.body, {
-        reply_markup: applyButton(url),
-      })
-
-      const { error: saveError } = await db
-        .from('post_publications')
-        .update({ message_id: sent.message_id, posted_at: new Date().toISOString(), error: null })
-        .eq('id', publication.id)
-      if (saveError) {
-        outcomes.push({
-          channelId: channel.id, channelTitle: channel.title, ok: false, method,
-          detail: 'Posted, but not recorded. Look at the channel before posting again.',
-        })
-        continue
-      }
-
-      outcomes.push({
-        channelId: channel.id,
-        channelTitle: channel.title,
-        ok: true,
-        method,
-        detail: 'Posted.',
-      })
-    } catch (err) {
-      const detail =
-        err instanceof GrammyError ? err.description : err instanceof Error ? err.message : String(err)
-      await db.from('post_publications').update({ error: detail, sending_at: null }).eq('id', publication.id)
-      outcomes.push({ channelId: channel.id, channelTitle: channel.title, ok: false, method, detail })
-    }
-  }
-
-  // A job is open once it is live anywhere.
-  if (outcomes.some((o) => o.ok && o.method === 'bot')) {
-    await db.from('job_posts').update({ status: 'open' }).eq('id', jobId).eq('status', 'draft').throwOnError()
-  }
-
+  if (outcomes.some((o) => o.state === 'posted')) await openJob(jobId)
   return outcomes
 }
 
-/** The text the operator pastes into a channel the bot cannot post to. */
+/**
+ * One channel. `attempt` is the unanswered send he has looked at and not found:
+ * only with it, and only that one, is a post sent again that may be there.
+ */
+async function postTo(
+  job: JobRow,
+  channel: ChannelRow,
+  operatorId: string | null,
+  attempt: string | null,
+): Promise<PublishOutcome> {
+  const db = supabaseAdmin()
+  const method = channel.kind === 'bot_admin' && channel.chat_id ? 'bot' : 'manual'
+  const result = (state: PublicationState, detail: string): PublishOutcome => ({
+    channelId: channel.id, channelTitle: channel.title, method, state, detail,
+    ok: state === 'posted' || state === 'by-hand',
+  })
+
+  const { data: row, error: rowError } = await db
+    .from('post_publications')
+    .upsert(
+      { job_post_id: job.id, channel_id: channel.id, method, posted_by: operatorId },
+      { onConflict: 'job_post_id,channel_id' },
+    )
+    .select('id, method, message_id, posted_at, sending_at, error')
+    .single<PublicationRow & { id: number }>()
+  if (rowError) return result('failed', rowError.message)
+
+  const state = publicationState(row)
+  if (state === 'posted') return result(state, 'Already posted.')
+  if (state === 'by-hand') return result(state, 'Copy pack ready — post it by hand, then mark it posted.')
+  if (state === 'sending') return result(state, 'Being posted right now.')
+  if (state === 'unknown' && attempt !== attemptOf(row)) return result(state, UNKNOWN_POST)
+
+  const fail = async (error: string) => {
+    await db.from('post_publications').update({ error, sending_at: null })
+      .eq('id', row.id).is('posted_at', null).throwOnError()
+    return result('failed', error)
+  }
+  if (!fitsTelegram(job.body)) {
+    return fail(`Too long for Telegram (${job.body.length}/4096). Shorten the post.`)
+  }
+  const username = await botUsername()
+  if (!username) {
+    // Nothing was sent now. An earlier send that may have arrived still may have.
+    if (state === 'unknown') return result(state, `Telegram could not be reached. ${UNKNOWN_POST}`)
+    return fail('Telegram could not be reached.')
+  }
+
+  // Claimed from exactly the state he saw, so of two taps one sends.
+  const claim = db
+    .from('post_publications')
+    .update({ sending_at: new Date().toISOString(), error: null })
+    .eq('id', row.id).is('message_id', null).is('posted_at', null)
+  const { data: claimed } = await (row.sending_at ? claim.eq('sending_at', row.sending_at) : claim.is('sending_at', null))
+    .select('id').throwOnError()
+  if (!claimed.length) return result('sending', 'Another tap is already posting it.')
+
+  const sent = await send(channel.chat_id, job.body, {
+    reply_markup: applyButton(applyLink(username, job.id, row.id)),
+  })
+  if (sent.ok) {
+    const { error } = await db
+      .from('post_publications')
+      .update({ message_id: sent.messageId, posted_at: new Date().toISOString(), sending_at: null, error: null })
+      .eq('id', row.id)
+    // The claim stays, so nothing sends it again by itself.
+    return error
+      ? result('unknown', 'Posted, but not recorded. Look at the channel, then mark it as posted.')
+      : result('posted', 'Posted.')
+  }
+  if (sent.arrived === 'no') return fail(sent.reason)
+
+  await db.from('post_publications').update({ error: UNKNOWN_POST })
+    .eq('id', row.id).is('posted_at', null).throwOnError()
+  return result('unknown', UNKNOWN_POST)
+}
+
+async function loadPublication(jobId: number, channelId: number) {
+  const { data } = await supabaseAdmin()
+    .from('post_publications')
+    .select('id, method, message_id, posted_at, sending_at, error, channels(id, title, chat_id, kind, active)')
+    .eq('job_post_id', jobId).eq('channel_id', channelId)
+    .maybeSingle<PublicationRow & { id: number; channels: ChannelRow }>().throwOnError()
+  return data
+}
+
+export type RetryResult = { ok: boolean; message: string }
+
+/** Send a post that failed to its one channel again. */
+export async function retryPublication(
+  jobId: number, channelId: number, operatorId: string, attempt: string | null,
+): Promise<RetryResult> {
+  const job = await loadJob(jobId)
+  if (!job) return { ok: false, message: 'This job is closed.' }
+  if (!job.approved_at) return { ok: false, message: 'The post was changed. Approve it first.' }
+  const row = await loadPublication(jobId, channelId)
+  if (!row) return { ok: false, message: 'This job was never sent to that channel.' }
+  if (!row.channels.active) return { ok: false, message: `${row.channels.title} is switched off in Settings.` }
+
+  const outcome = await postTo(job, row.channels, operatorId, attempt)
+  if (outcome.state === 'posted') await openJob(jobId)
+
+  const where = outcome.channelTitle
+  switch (outcome.state) {
+    case 'posted':
+      return { ok: true, message: outcome.detail === 'Posted.' ? `Posted to ${where}.` : `It is already in ${where}.` }
+    case 'by-hand':
+      return { ok: false, message: `You post to ${where} by hand. Copy the text on the job page.` }
+    case 'sending':
+      return { ok: false, message: `${where}: ${outcome.detail}` }
+    case 'unknown':
+      return { ok: false, message: `${where}: ${outcome.detail} If it is there, mark it as posted. If not, send it again.` }
+    default:
+      return { ok: false, message: `Not posted to ${where}: ${outcome.detail}` }
+  }
+}
+
+/**
+ * He looked, and the post is there. The bot never learned its number, so it
+ * cannot change this one later: closing the job tells him to.
+ */
+export async function confirmPublication(jobId: number, channelId: number, operatorId: string): Promise<RetryResult> {
+  const row = await loadPublication(jobId, channelId)
+  if (!row) return { ok: false, message: 'This job was never sent to that channel.' }
+  const state = publicationState(row)
+  if (state === 'posted') return { ok: true, message: 'Already marked as posted.' }
+  if (state === 'sending') return { ok: false, message: 'It is being posted right now. Wait a minute.' }
+  if (state !== 'unknown') return { ok: false, message: 'Telegram did not take this post, so it is not there.' }
+
+  const mark = supabaseAdmin()
+    .from('post_publications')
+    .update({ posted_at: new Date().toISOString(), posted_by: operatorId, sending_at: null, error: null })
+    .eq('id', row.id).is('message_id', null).is('posted_at', null)
+  const { data } = await (row.sending_at ? mark.eq('sending_at', row.sending_at) : mark.is('sending_at', null))
+    .select('id').throwOnError()
+  if (!data.length) return { ok: false, message: 'This changed a moment ago. Look again.' }
+
+  await openJob(jobId)
+  return { ok: true, message: `Marked as posted in ${row.channels.title}.` }
+}
+
+export type ChannelPost = {
+  publicationId: number
+  jobId: number
+  channelId: number
+  channel: string
+  method: 'bot' | 'manual'
+  state: PublicationState
+  /** Why it is not posted, in plain words. Null when there is nothing to explain. */
+  reason: string | null
+  /** Send this back as `attempt` when he says an `unknown` post is not there. */
+  attempt: string | null
+  postedAt: string | null
+  applyCount: number
+}
+
+type PostRow = PublicationRow & {
+  id: number; job_post_id: number; channel_id: number; method: 'bot' | 'manual'
+  apply_count: number; channels: { title: string }
+}
+const POST_COLUMNS =
+  'id, job_post_id, channel_id, method, message_id, posted_at, sending_at, error, apply_count'
+
+function toChannelPost(p: PostRow): ChannelPost {
+  const state = publicationState(p)
+  return {
+    publicationId: p.id, jobId: p.job_post_id, channelId: p.channel_id, channel: p.channels.title,
+    method: p.method, state, reason: publicationReason(p, state),
+    attempt: state === 'unknown' ? attemptOf(p) : null,
+    postedAt: p.posted_at, applyCount: p.apply_count,
+  }
+}
+
+/** Every channel one job was sent to, and whether it is there. */
+export async function channelPosts(jobId: number): Promise<ChannelPost[]> {
+  await requireOperator()
+  const { data } = await supabaseAdmin()
+    .from('post_publications').select(`${POST_COLUMNS}, channels(title)`)
+    .eq('job_post_id', jobId).order('id').returns<PostRow[]>().throwOnError()
+  return data.map(toChannelPost)
+}
+
+/** Posts that did not arrive, or may not have, on jobs still looking for a tutor. */
+export async function failedPosts(): Promise<
+  (ChannelPost & { job: { subject: string; grade: string; area: string } })[]
+> {
+  await requireOperator()
+  type Row = PostRow & {
+    job_posts: { subject: string; grade: string; area: string; status: string; approved_at: string | null }
+  }
+  const rows = await allRows<Row>((from, to) =>
+    supabaseAdmin().from('post_publications')
+      .select(`${POST_COLUMNS}, channels!inner(title, active), job_posts!inner(subject, grade, area, status, approved_at)`)
+      .eq('method', 'bot').is('message_id', null).is('posted_at', null)
+      .eq('channels.active', true).in('job_posts.status', ['draft', 'open'])
+      .order('id').range(from, to))
+
+  return rows
+    // Approving comes first, and Today asks for that already.
+    .filter((r) => r.job_posts.status === 'open' || r.job_posts.approved_at !== null)
+    .map((r) => ({ ...toChannelPost(r), job: r.job_posts }))
+    .filter((p) => p.state === 'failed' || p.state === 'unknown')
+}
+
+/** The text the operator pastes into a channel the bot cannot post to. Null while the bot's name is not known. */
 export async function manualPackFor(publicationId: number): Promise<string | null> {
   await requireOperator()
   const db = supabaseAdmin()
@@ -250,7 +363,8 @@ export async function manualPackFor(publicationId: number): Promise<string | nul
   const job = data.job_posts as unknown as { body: string } | null
   if (!job) return null
 
-  const bot = await getBot()
-  const url = applyLink(bot.botInfo.username, data.job_post_id, data.id)
+  const username = await botUsername()
+  if (!username) return null
+  const url = applyLink(username, data.job_post_id, data.id)
   return manualPack(job.body, url)
 }

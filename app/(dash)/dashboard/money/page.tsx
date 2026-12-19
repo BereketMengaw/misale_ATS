@@ -1,5 +1,5 @@
 import { requireOperator } from '@/lib/auth/operator'
-import Link from 'next/link'
+import Link from '@/components/link'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { allRows } from '@/lib/supabase/rows'
 import { collectSources } from '@/lib/dashboard/sources'
@@ -7,12 +7,13 @@ import { formatEtb } from '@/lib/money/commission'
 import { isOverdue, periodKey } from '@/lib/money/invoice'
 import { total, type Payout } from '@/lib/money/payout'
 import { invoiceLabel } from '@/lib/ui/labels'
-import { Badge, Card, EmptyState, LoadError, PageHeader, PageShell, Stat, Table, Tabs, Td, Th, Thead, Tr } from '@/components/ui'
+import { ActionForm, Badge, Card, EmptyState, LoadError, PageHeader, PageShell, Stat, Table, Tabs, Td, Th, Thead, Tr } from '@/components/ui'
 import { Button } from '@/components/ui/button'
 import { dayLabel } from '@/components/day'
 import { GenerateForm, QueueAllForm } from '@/components/money/invoice-forms'
+import { QueueForm } from '@/components/money/queue-invoice'
 import { MonthView } from '@/components/money/month'
-import { markPaid, queueMessage } from './actions'
+import { settleInvoice } from './actions'
 import { Unmatched } from './unmatched'
 import { Payouts } from './payouts'
 import { Prepayments } from './prepayments'
@@ -36,14 +37,14 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
   // never look like "nothing owed". Every row, because a total of the newest
   // hundred is a wrong amount of money.
   const { load } = collectSources()
-  const [invoices, payoutRows, prepaymentRows, unmatched, details] = await Promise.all([
+  const [invoices, payoutRows, prepaymentRows, unmatched, details, rule] = await Promise.all([
     load('invoices', () => allRows<any>((a, b) =>
       db.from('invoices')
-        .select('*, clients(full_name, phone), placements(candidates(full_name))')
+        .select('*, clients(full_name, phone, telegram_id), placements(contacts_released_at, candidates(full_name, chat_id))')
         .order('issued_on', { ascending: false }).order('id', { ascending: false }).range(a, b)), null),
     load('payouts', () => allRows<any>((a, b) =>
       db.from('payouts')
-        .select('*, candidates(full_name, phone, payout_provider, payout_account, payout_name, payout_bank), invoices(reference, period)')
+        .select('*, candidates(full_name, phone, chat_id, payout_provider, payout_account, payout_name, payout_bank), invoices(reference, period)')
         .order('status').order('due_on').order('id').range(a, b)), null),
     load('pre-payments', () => allRows<any>((a, b) =>
       db.from('prepayments')
@@ -57,6 +58,10 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
       return count
     }, null),
     load('payment details', paymentDetails, null),
+    load('contact setting', async () => {
+      const { data } = await db.from('settings').select('value').eq('key', 'contact_release').maybeSingle().throwOnError()
+      return (data?.value as { rule?: string } | null)?.rule ?? 'after_first_payment'
+    }, null),
   ])
 
   const rows = invoices ?? []
@@ -215,19 +220,12 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
                             <span className="hidden text-neutral-500 lg:inline">—</span>
                           ) : (
                             <div className="flex flex-wrap items-center gap-2 pt-1 lg:justify-end lg:pt-0">
-                              <form action={queueMessage}>
-                                <input type="hidden" name="invoiceId" value={i.id} />
-                                <input type="hidden" name="chase" value={overdue ? '1' : '0'} />
-                                <Button variant="secondary" size="sm" pendingLabel="Queueing…">
-                                  {overdue ? 'Queue chase' : i.status === 'draft' ? 'Queue invoice' : 'Queue again'}
-                                </Button>
-                              </form>
-                              <form action={markPaid}>
-                                <input type="hidden" name="invoiceId" value={i.id} />
-                                <Button variant="secondary" size="sm" pendingLabel="Saving…">
+                              <QueueForm invoice={i} chase={overdue} variant="secondary" size="sm" />
+                              <ActionForm action={settleInvoice} fields={{ invoiceId: i.id }} keep about={`${i.reference}, ${client?.full_name ?? 'no parent'}`}>
+                                <Button variant="secondary" size="sm" pendingLabel="Saving…" confirm={paidQuestion(i, rule)}>
                                   Mark paid
                                 </Button>
-                              </form>
+                              </ActionForm>
                             </div>
                           )}
                         </Td>
@@ -244,3 +242,30 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
   )
 }
 
+type PaidFacts = {
+  reference: string; gross_cents: number | string; net_cents: number | string
+  clients: { full_name: string; telegram_id: number | null } | null
+  placements: { contacts_released_at: string | null; candidates: { full_name: string | null; chat_id: number | null } | null } | null
+}
+
+/** The first payment also gives the tutor and the parent each other's numbers, so he is told before he taps. */
+function paidQuestion(i: PaidFacts, rule: string | null): string {
+  const parent = i.clients?.full_name ?? 'the parent'
+  const tutor = i.placements?.candidates?.full_name ?? 'the tutor'
+  const releases = i.placements && !i.placements.contacts_released_at && rule !== 'on_hire' && rule !== 'never'
+  return [
+    `Is ${formatEtb(Number(i.gross_cents))} ETB from ${parent} in your account? (${i.reference})`,
+    releases
+      ? [
+          rule === null ? 'If this is the first payment, it shares their phone numbers:' : 'This is the first payment, so it shares their phone numbers:',
+          i.placements?.candidates?.chat_id
+            ? `- ${tutor} gets ${parent}'s number on Telegram now.`
+            : `- ${tutor} is not on Telegram. Give them ${parent}'s number yourself.`,
+          i.clients?.telegram_id
+            ? `- ${parent} gets ${tutor}'s number on Telegram now.`
+            : `- The message with ${tutor}'s number goes to Messages to send.`,
+        ].join('\n')
+      : null,
+    `You will then owe ${tutor} ${formatEtb(Number(i.net_cents))} ETB. This cannot be undone.`,
+  ].filter(Boolean).join('\n\n')
+}

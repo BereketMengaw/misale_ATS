@@ -13,12 +13,21 @@ export const DATABASE = 'postgresql://postgres:postgres@127.0.0.1:54322/postgres
 if (!API.startsWith('http://127.0.0.1:')) throw new Error('These tests run on a local Supabase only.')
 if (process.env.TELEGRAM_BOT_TOKEN !== '1:FAKE') throw new Error('Set TELEGRAM_BOT_TOKEN=1:FAKE.')
 
+const ME = { id: 1, is_bot: true, first_name: 'T', username: 'testbot' }
+
 type Call = { method: string; payload: Record<string, unknown> }
 
 export const world = {
   /** Who is signed in. Null means nobody, as for the bot and the webhooks. */
   session: null as SupabaseClient | null,
   calls: [] as Call[],
+  /**
+   * What Telegram does instead of accepting a call. 'refuse' says no, 'lost'
+   * takes it and its answer never arrives, 'hang' never answers.
+   */
+  answer: null as ((method: string, chatId: number) => 'refuse' | 'lost' | 'hang' | undefined) | null,
+  /** The app does not know the bot's name yet and has to ask. */
+  stranger: false,
   /** Milliseconds each Telegram call takes. */
   delay: 0,
   /** Table whose direct writes take half a second, to hold a race open. */
@@ -41,15 +50,22 @@ vi.mock('@/lib/supabase/server', () => ({
 vi.mock('grammy', async (original) => {
   const real = await original<typeof import('grammy')>()
   class Bot extends real.Bot {
-    constructor(token: string) {
-      super(token, { botInfo: { id: 1, is_bot: true, first_name: 'T', username: 'testbot' } as never })
-      this.api.config.use((async (_prev: unknown, method: string, payload: Record<string, unknown>) => {
+    constructor(token: string, config?: { botInfo?: never }) {
+      super(token, { botInfo: config?.botInfo ?? (world.stranger ? undefined : (ME as never)) })
+      this.api.config.use((async (_prev: unknown, method: string, payload: Record<string, unknown>, signal?: AbortSignal) => {
         world.calls.push({ method, payload })
+        const answer = world.answer?.(method, Number(payload?.chat_id))
+        if (answer === 'refuse') return { ok: false, error_code: 403, description: 'Forbidden: bot was blocked by the user' }
+        if (answer === 'lost') throw new real.HttpError('lost', new Error('socket hang up'))
+        if (answer === 'hang') {
+          await new Promise((_, no) => signal?.addEventListener('abort', () => no(new real.HttpError('gave up', new Error('aborted')))))
+        }
         if (world.delay) await new Promise((r) => setTimeout(r, world.delay))
         return {
           ok: true,
           result:
             method === 'sendMessage' ? { message_id: 1, chat: { id: payload.chat_id }, date: 0 }
+            : method === 'getMe' ? ME
             : method === 'getFile' ? { file_id: 'f', file_path: 'photos/x.jpg' }
             : true,
         }
@@ -167,6 +183,7 @@ export async function clean(): Promise<void> {
     `delete from lead_requests where phone_key like '9980%'`,
     `delete from flyer_assignments where campaign_id in (select id from campaigns where name like 'ZZR%')`,
     `delete from campaigns where name like 'ZZR%'`,
+    `delete from channels where title like 'ZZR%'`,
     `delete from schools where name like 'ZZR%'`,
     `delete from flyer_workers where full_name like 'ZZR%'`,
     `delete from job_posts where area = '${AREA}'`,

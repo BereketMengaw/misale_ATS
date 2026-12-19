@@ -1,5 +1,5 @@
 import { requireOperator } from '@/lib/auth/operator'
-import Link from 'next/link'
+import Link from '@/components/link'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { allRows } from '@/lib/supabase/rows'
 import { describeSchedule, type Schedule } from '@/lib/placements/schedule'
@@ -7,6 +7,7 @@ import { genderExcluded } from '@/lib/scoring/rank'
 import { formatEtb } from '@/lib/money/commission'
 import { CLOSE_REASONS } from '@/lib/placements/options'
 import { rateSuffix } from '@/lib/ui/labels'
+import { HireButton } from '@/components/jobs/hire-button'
 import { Button } from '@/components/ui/button'
 import {
   ActionForm,
@@ -22,7 +23,7 @@ import {
   Tabs,
 } from '@/components/ui'
 import { inputClass } from '@/components/ui/styles'
-import { hire, presentTop } from './actions'
+import { presentTop } from './actions'
 
 export const dynamic = 'force-dynamic'
 
@@ -48,6 +49,7 @@ type JobRow = {
   applicants: number
   asked: number
   eligible: number
+  notReached: number
   barred: string | null
   accepted: { applicationId: number; name: string } | null
   phase: Phase
@@ -67,7 +69,7 @@ function ageInDays(iso: string): number {
 }
 
 type AppRow = {
-  id: number; job_post_id: number; status: string
+  id: number; job_post_id: number; status: string; not_reached_at: string | null
   candidates: { full_name: string | null; gender: string | null } | null
 }
 type PlacementRow = {
@@ -98,7 +100,7 @@ export default async function JobsPage({
   // Every row: a thousand applications in, the counts would quietly stop growing.
   const [apps, placements] = ids.length
     ? await Promise.all([
-        allRows<AppRow>((a, b) => db.from('applications').select('id, job_post_id, status, candidates(full_name, gender)').in('job_post_id', ids).order('id').range(a, b)),
+        allRows<AppRow>((a, b) => db.from('applications').select('id, job_post_id, status, not_reached_at, candidates(full_name, gender)').in('job_post_id', ids).order('id').range(a, b)),
         allRows<PlacementRow>((a, b) => db.from('placements').select('job_post_id, status, schedule, candidates(full_name)').in('job_post_id', ids).order('id').range(a, b)),
       ])
     : [[], []]
@@ -109,6 +111,8 @@ export default async function JobsPage({
     total: number
     asked: number
     eligible: number
+    /** Picked, but Telegram could not deliver the question. */
+    notReached: number
     barred: string | null
     accepted: { applicationId: number; name: string } | null
   }
@@ -116,11 +120,13 @@ export default async function JobsPage({
   const counts = new Map<number, Bucket>()
   for (const a of apps) {
     const bucket: Bucket =
-      counts.get(a.job_post_id) ?? { total: 0, asked: 0, eligible: 0, barred: null, accepted: null }
+      counts.get(a.job_post_id) ?? { total: 0, asked: 0, eligible: 0, notReached: 0, barred: null, accepted: null }
     const c = a.candidates
     bucket.total += 1
 
-    if (['shortlisted', 'presented', 'commission_agreed', 'hired'].includes(a.status)) {
+    if (a.not_reached_at && ['applied', 'shortlisted'].includes(a.status)) {
+      bucket.notReached += 1
+    } else if (['shortlisted', 'presented', 'commission_agreed', 'hired'].includes(a.status)) {
       bucket.asked += 1
     } else {
       // Only applicants the job's own preference allows can actually be asked.
@@ -147,7 +153,7 @@ export default async function JobsPage({
   )
 
   const rows: JobRow[] = (jobs ?? []).map((j) => {
-    const bucket = counts.get(j.id) ?? { total: 0, asked: 0, eligible: 0, barred: null, accepted: null }
+    const bucket = counts.get(j.id) ?? { total: 0, asked: 0, eligible: 0, notReached: 0, barred: null, accepted: null }
     const placement = placementByJob.get(j.id)
     const client = j.clients as unknown as { full_name: string } | null
     return {
@@ -170,6 +176,7 @@ export default async function JobsPage({
       applicants: bucket.total,
       asked: bucket.asked,
       eligible: bucket.eligible,
+      notReached: bucket.notReached,
       barred: bucket.barred,
       accepted: bucket.accepted,
       phase: j.status === 'open' ? 'live' : j.status === 'draft' ? 'draft' : j.status === 'closed_filled' ? 'filled' : 'closed',
@@ -344,11 +351,16 @@ function Signal({ job }: { job: JobRow }) {
     return (
       <div className="flex shrink-0 items-center justify-between gap-3">
         <Badge tone="green">Ready to hire</Badge>
-        <ActionForm action={hire} fields={{ id: job.id, applicationId: job.accepted.applicationId }}>
-          <Button variant="success" size="sm" pendingLabel="Hiring…">
-            Hire {job.accepted.name.split(' ')[0]}
-          </Button>
-        </ActionForm>
+        <HireButton applicationId={job.accepted.applicationId} variant="success" size="sm" />
+      </div>
+    )
+  }
+
+  if (job.notReached > 0 && job.asked === 0) {
+    return (
+      <div className="flex shrink-0 items-center justify-between gap-3">
+        <Badge tone="amber">{job.notReached} not reached</Badge>
+        <LinkButton href={`/dashboard/jobs/${job.id}#applicants`} variant="secondary" size="sm">Open</LinkButton>
       </div>
     )
   }
@@ -368,7 +380,7 @@ function Signal({ job }: { job: JobRow }) {
     return (
       <div className="flex shrink-0 items-center justify-between gap-3">
         <Badge tone="blue">Needs a shortlist</Badge>
-        <ActionForm action={presentTop} fields={{ id: job.id, size: Math.min(3, job.eligible) }}>
+        <ActionForm action={presentTop} fields={{ id: job.id, size: Math.min(3, job.eligible) }} keep askAgainJob={job.id}>
           <Button
             variant="primary"
             size="sm"

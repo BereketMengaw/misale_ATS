@@ -75,11 +75,12 @@ export function Phase({
 /** The whole life of the job, in one line, so he can see where it stopped. */
 export function Stepper({ steps }: { steps: { label: string; state: PhaseState }[] }) {
   const at = steps.findIndex((s) => s.state === 'current')
+  const left = steps.filter((s) => s.state !== 'done')
   return (
     <>
     {/* Six labels do not fit on a phone, so it says where he is in words. */}
     <p className="text-sm text-neutral-600 sm:hidden">
-      {at === -1 ? 'All steps done' : <>Step {at + 1} of {steps.length}: <span className="font-semibold text-ink">{steps[at].label}</span></>}
+      {at === -1 ? (left.length === 0 ? 'All steps done' : <>Not finished: <span className="font-semibold text-ink">{left.map((s) => s.label).join(', ')}</span></>) : <>Step {at + 1} of {steps.length}: <span className="font-semibold text-ink">{steps[at].label}</span></>}
     </p>
     <ol className="hidden rounded-xl border border-neutral-200 bg-white p-4 sm:flex">
       {steps.map((step, i) => (

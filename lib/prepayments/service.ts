@@ -1,6 +1,5 @@
-import { GrammyError } from 'grammy'
+import { notReachedSentence, type NotReached } from '@/lib/action-state'
 import { supabaseAdmin } from '@/lib/supabase/admin'
-import { getBot } from '@/lib/bot/bot'
 import { logMessage } from '@/lib/bot/log'
 import { buildMonthlyInvoice, type BillablePlacement } from '@/lib/money/invoice'
 import { prepaymentTerms, PREPAYMENT_WINDOW_DAYS } from '@/lib/money/prepayment'
@@ -13,19 +12,12 @@ import {
 } from './messages'
 import { deriveSchedule, type Schedule } from '@/lib/placements/schedule'
 import { allRows } from '@/lib/supabase/rows'
+import { send, type Sent } from '@/lib/telegram/send'
 
-async function tell(chatId: number | null, text: string): Promise<boolean> {
-  if (!chatId) return false
-  try {
-    const bot = await getBot()
-    await bot.api.sendMessage(chatId, text)
-    await logMessage({ direction: 'out', chatId, kind: 'prepayment', payload: { text } })
-    return true
-  } catch (err) {
-    // A tutor who blocked the bot must not break a hire or a payment.
-    console.error('prepayment message failed', err instanceof GrammyError ? err.description : err)
-    return false
-  }
+async function tell(chatId: number | null, text: string): Promise<Sent> {
+  const sent = await send(chatId, text)
+  if (sent.ok) await logMessage({ direction: 'out', chatId, kind: 'prepayment', payload: { text } })
+  return sent
 }
 
 async function freshReference(): Promise<string | null> {
@@ -224,7 +216,37 @@ export async function raiseMissingPrepayments(): Promise<RaiseResult> {
   return { created, skipped }
 }
 
-export type NotifyResult = { ok: boolean; reason?: string }
+export type NotifyResult =
+  | { ok: true; name: string }
+  /** `notReached` is set when Telegram is why. `asked` when they got it and only our record failed. */
+  | { ok: false; reason: string; notReached?: NotReached; asked?: string }
+
+/** Longer than a send can take. */
+const ASK_AGAIN_AFTER_MS = 20_000
+
+/**
+ * The operator's button: as notifyPrepayment, and one tap wins. Claimed on
+ * `updated_at`, which every write moves. Nobody else writes to a charge while
+ * it waits, and one that has never been touched since it was raised is free.
+ */
+export async function askForPrepayment(prepaymentId: number, chase: boolean): Promise<NotifyResult> {
+  const db = supabaseAdmin()
+  const wait: NotifyResult = { ok: false, reason: 'You tried this a moment ago. Wait a few seconds, then look again.' }
+
+  const { data: pre } = await db
+    .from('prepayments').select('status, created_at, updated_at').eq('id', prepaymentId)
+    .maybeSingle().throwOnError()
+  if (pre?.status === 'due') {
+    const touched = pre.updated_at !== pre.created_at
+    if (touched && Date.now() - new Date(pre.updated_at).getTime() < ASK_AGAIN_AFTER_MS) return wait
+    const { data: claimed } = await db
+      .from('prepayments').update({ status: 'due' })
+      .eq('id', prepaymentId).eq('status', 'due').eq('updated_at', pre.updated_at)
+      .select('id').throwOnError()
+    if (!claimed.length) return wait
+  }
+  return notifyPrepayment(prepaymentId, chase)
+}
 
 /**
  * Tell the tutor the figure, the account and the code.
@@ -238,19 +260,20 @@ export async function notifyPrepayment(prepaymentId: number, chase = false): Pro
 
   const { data: pre } = await db
     .from('prepayments')
-    .select('id, amount_cents, reference, due_on, status, candidates(chat_id)')
+    .select('id, amount_cents, reference, due_on, status, candidates(full_name, chat_id)')
     .eq('id', prepaymentId)
     .maybeSingle()
     .throwOnError()
-  if (!pre) return { ok: false, reason: 'no such pre-payment' }
-  if (pre.status !== 'due') return { ok: false, reason: 'nothing owing' }
+  if (!pre) return { ok: false, reason: 'That pre-payment was not found.' }
+  if (pre.status !== 'due') return { ok: false, reason: 'Nothing is owed on it any more.' }
 
   const details = await paymentDetails()
   if (!hasSomewhereToPay(details)) {
-    return { ok: false, reason: 'no account configured — add one in Settings first' }
+    return { ok: false, reason: 'There is no account to pay into. Add one in Settings first.' }
   }
 
-  const chatId = (pre.candidates as unknown as { chat_id: number | null } | null)?.chat_id ?? null
+  const tutor = pre.candidates as unknown as { full_name: string | null; chat_id: number | null } | null
+  const name = tutor?.full_name ?? 'The tutor'
   const notice = {
     amountCents: Number(pre.amount_cents),
     reference: pre.reference,
@@ -258,8 +281,11 @@ export async function notifyPrepayment(prepaymentId: number, chase = false): Pro
     details,
   }
 
-  const sent = await tell(chatId, chase ? prepaymentOverdue(notice) : prepaymentDue(notice))
-  if (!sent) return { ok: false, reason: 'could not reach this tutor on Telegram' }
+  const sent = await tell(tutor?.chat_id ?? null, chase ? prepaymentOverdue(notice) : prepaymentDue(notice))
+  if (!sent.ok) {
+    const notReached = { name, reason: sent.reason }
+    return { ok: false, reason: notReachedSentence([notReached]), notReached }
+  }
 
   // Only a first successful send starts the clock the UI calls "late".
   const { error } = await db
@@ -267,9 +293,9 @@ export async function notifyPrepayment(prepaymentId: number, chase = false): Pro
     .update({ notified_at: new Date().toISOString() })
     .eq('id', prepaymentId)
     .is('notified_at', null)
-  if (error) return { ok: false, reason: `The tutor was asked, but it was not recorded: ${error.message}` }
+  if (error) return { ok: false, reason: `${name} was asked, but it was not recorded: ${error.message}`, asked: name }
 
-  return { ok: true }
+  return { ok: true, name }
 }
 
 /** Settled — by a matched SMS, or by the operator's own eyes. */

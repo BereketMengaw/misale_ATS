@@ -1,6 +1,6 @@
 'use client'
 
-import Link from 'next/link'
+import Link from '@/components/link'
 import { useRouter } from 'next/navigation'
 import { startTransition, useEffect } from 'react'
 import { buttonClass } from '@/components/ui/styles'

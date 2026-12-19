@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import type { ActionState } from '@/components/ui/action-form'
+import type { CreatedState } from '@/lib/action-state'
 import { currentOperator, NOT_OPERATOR } from '@/lib/auth/operator'
 import { day, firstProblem, id, optionalId, present, text } from '@/lib/forms'
 import { normalizeFormData } from '@/lib/jobs/fields'
@@ -66,18 +67,19 @@ function toRow(v: Partial<z.output<typeof leadSchema>>) {
   })
 }
 
-/** Only the phone is required: a call can end before the rest is said. */
-export async function createLead(_prev: ActionState, formData: FormData): Promise<ActionState> {
+/** Only the phone is required: a call can end before the rest is said. `id` is the new lead. */
+export async function createLead(_prev: ActionState, formData: FormData): Promise<CreatedState> {
   if (!(await currentOperator())) return NOT_OPERATOR
   const parsed = leadSchema.safeParse(normalizeFormData(formData))
   if (!parsed.success) return { error: firstProblem(parsed.error) }
 
-  const { error } = await supabaseAdmin().from('leads').insert(toRow(parsed.data))
+  const { data, error } = await supabaseAdmin()
+    .from('leads').insert(toRow(parsed.data)).select('id').single()
   if (error?.code === '23503') return { error: 'That school or campaign was not found.' }
   if (error) return { error: error.message }
 
   refresh()
-  return { ok: 'Lead saved.' }
+  return { ok: 'Lead saved.', id: data.id }
 }
 
 /** Changes only the fields on the form. */

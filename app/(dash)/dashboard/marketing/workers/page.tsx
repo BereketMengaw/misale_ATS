@@ -5,7 +5,7 @@ import { readablePhone } from '@/components/phone'
 import { PayForm } from '@/components/marketing/pay-form'
 import { ShareLink } from '@/components/marketing/share-link'
 import { MarketingTabs } from '@/components/marketing/tabs'
-import { WorkerForm } from '@/components/marketing/worker-form'
+import { EditWorkerForm, WorkerForm } from '@/components/marketing/worker-form'
 import { Badge, Card, PageHeader, PageShell } from '@/components/ui'
 
 export const dynamic = 'force-dynamic'
@@ -62,6 +62,7 @@ export default async function WorkersPage() {
           <div className={w.pay.owedCents > 0 ? 'mt-4 border-t border-neutral-200 pt-4' : 'mt-2'}>
             <PayForm workerId={w.id} name={w.fullName} owedCents={w.pay.owedCents} owed={costLabel(w.pay.owedCents)} next={w.id === firstOwed} />
           </div>
+          <EditWorkerForm worker={w} />
         </Card>
       ))}
 

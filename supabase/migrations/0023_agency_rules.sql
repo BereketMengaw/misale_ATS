@@ -34,6 +34,10 @@ alter table invoices
 -- Claimed before a channel post goes out, for the same reason.
 alter table post_publications add column sending_at timestamptz;
 
+-- Set when a tutor is picked and cleared once Telegram has delivered the
+-- question, so a tutor who never got it is never counted as asked.
+alter table applications add column not_reached_at timestamptz;
+
 -- What a parent's Telegram link carries. The client's id could be guessed, and
 -- whoever guessed it received the family's bills. Made the first time the
 -- operator is shown the link, so no existing row is touched here.
@@ -188,12 +192,14 @@ $$;
 -- and recording the batch happen together, so a second tap finds the batch and
 -- asks nobody. p_ranked is every tutor who may be asked, best first:
 -- [{"id": application, "score": n, "breakdown": ...}].
+-- p_again asks the ones Telegram could not reach, and nobody else.
 -- ---------------------------------------------------------------------------
 create or replace function present_batch(
   p_job_id   bigint,
   p_size     integer,
   p_ranked   jsonb,
-  p_operator uuid
+  p_operator uuid,
+  p_again    boolean
 )
 returns table (outcome text, application_ids bigint[])
 language plpgsql
@@ -211,10 +217,18 @@ begin
     return;
   end if;
 
-  if exists (
-    select 1 from presentation_batches b
-    where b.job_post_id = j.id and b.created_at > now() - interval '15 seconds'
-  ) then
+  if (case when p_again
+    -- Still being sent by another tap, or failed so lately that this is one tap made twice.
+    then exists (
+      select 1 from applications a
+      where a.job_post_id = j.id and a.status in ('applied', 'shortlisted')
+        and a.not_reached_at > now() - case a.status
+          when 'shortlisted' then interval '2 minutes' else interval '5 seconds' end)
+    else exists (
+      select 1 from presentation_batches b
+      where b.job_post_id = j.id and b.created_at > now() - interval '15 seconds')
+    end)
+  then
     return query select 'just-asked'::text, '{}'::bigint[];
     return;
   end if;
@@ -224,7 +238,9 @@ begin
     select a.id, r.place
     from jsonb_array_elements(p_ranked) with ordinality r(item, place)
     join applications a on a.id = (r.item->>'id')::bigint
-    where a.job_post_id = j.id and a.status = 'applied'
+    where a.job_post_id = j.id and case when p_again
+      then a.status in ('applied', 'shortlisted') and a.not_reached_at is not null
+      else a.status = 'applied' and a.not_reached_at is null end
     order by r.place
     limit p_size
   ) t;
@@ -234,7 +250,7 @@ begin
   end if;
 
   update applications a
-  set status = 'shortlisted', score = (r.item->>'score')::numeric,
+  set status = 'shortlisted', not_reached_at = now(), score = (r.item->>'score')::numeric,
       score_breakdown = jsonb_build_object('breakdown', r.item->'breakdown'),
       commission_percent = j.commission_percent
   from jsonb_array_elements(p_ranked) r(item)
@@ -548,13 +564,13 @@ begin
   perform pg_advisory_xact_lock(hashtext('website_lead'));
 
   delete from lead_requests where created_at < now() - interval '1 day';
-  -- Phone numbers can be invented, so one sender is held to 10 an hour and 30 a
-  -- day. Not lower: many phones here share one address. The overall limits are
+  -- Phone numbers can be invented, so one sender is held to 30 an hour and
+  -- 100 a day. Not lower: many phones here share one address. The overall limits are
   -- far above that, so no single sender can use them up.
   if (select count(*) from lead_requests where phone_key = v_key) >= 5
      or (select count(*) from lead_requests
-         where ip_hash = v_ip and created_at > now() - interval '1 hour') >= 10
-     or (select count(*) from lead_requests where ip_hash = v_ip) >= 30
+         where ip_hash = v_ip and created_at > now() - interval '1 hour') >= 30
+     or (select count(*) from lead_requests where ip_hash = v_ip) >= 100
      or (select count(*) from lead_requests where created_at > now() - interval '1 hour') >= 300
      or (select count(*) from lead_requests) >= 2000
   then
@@ -619,7 +635,7 @@ declare f text;
 begin
   foreach f in array array[
     'phone_key(text)', 'client_by_phone(text)', 'find_or_create_client(text, text, text)',
-    'lead_to_job(bigint, text, jsonb, uuid)', 'present_batch(bigint, integer, jsonb, uuid)',
+    'lead_to_job(bigint, text, jsonb, uuid)', 'present_batch(bigint, integer, jsonb, uuid, boolean)',
     'hire_application(bigint, jsonb, text)',
     'set_job_client(bigint, text, text)', 'end_placement(bigint, date, text, uuid)',
     'replace_placement(bigint, text, text, timestamptz, uuid)', 'create_invoice(jsonb)',

@@ -1,5 +1,5 @@
 import { requireOperator } from '@/lib/auth/operator'
-import Link from 'next/link'
+import Link from '@/components/link'
 import { loadPlan } from '@/lib/plan/service'
 import type { PlannedFlyers } from '@/lib/plan/types'
 import { addDays } from '@/lib/plan/week'

@@ -1,9 +1,10 @@
-import Link from 'next/link'
+import Link from '@/components/link'
 import { redirect } from 'next/navigation'
 import { supabaseServer } from '@/lib/supabase/server'
 import { signOut } from '@/app/login/actions'
 import { todayCount } from '@/lib/dashboard/today'
 import { LoadError } from '@/components/ui'
+import { ResultsProvider } from '@/components/results'
 import { BottomNav, TopNav } from './nav'
 
 export default async function DashLayout({ children }: { children: React.ReactNode }) {
@@ -46,7 +47,7 @@ export default async function DashLayout({ children }: { children: React.ReactNo
 
       <main className="px-4 pb-28 pt-5 sm:px-6 lg:pb-12 lg:pt-8">
         {operator ? (
-          children
+          <ResultsProvider>{children}</ResultsProvider>
         ) : error ? (
           <div className="mx-auto max-w-[900px]"><LoadError what="your account" /></div>
         ) : (

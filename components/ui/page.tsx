@@ -1,5 +1,5 @@
 import { TabsNav } from './tabs-nav'
-import Link from 'next/link'
+import Link from '@/components/link'
 import { Icon } from '@/components/icon'
 
 /** The title block at the top of every page. One shape, everywhere. */

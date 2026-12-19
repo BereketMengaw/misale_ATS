@@ -5,9 +5,9 @@ import {
 } from '@/lib/money/prepayment'
 import { destinationLabel, type PayoutProvider } from '@/lib/candidates/payout-details'
 import { prepaymentLabel } from '@/lib/ui/labels'
-import { Badge, EmptyState, Table, Td, Th, Thead, Tr } from '@/components/ui'
+import { ActionForm, Badge, EmptyState, Table, Td, Th, Thead, Tr } from '@/components/ui'
 import { Button } from '@/components/ui/button'
-import { askPrepayment, markPrepaymentSettled, waiveCharge } from './actions'
+import { requestPrepayment, markPrepaymentSettled, waiveCharge } from './actions'
 import { RaiseForm } from './raise-form'
 
 export type PrepaymentRow = {
@@ -157,9 +157,7 @@ export function Prepayments({
                   ) : (
                     <div className="flex flex-wrap items-center gap-2 pt-1 lg:justify-end lg:pt-0">
                       {canAsk && (
-                        <form action={askPrepayment}>
-                          <input type="hidden" name="prepaymentId" value={r.id} />
-                          <input type="hidden" name="chase" value={stage === 'overdue' ? '1' : '0'} />
+                        <ActionForm action={requestPrepayment} fields={{ prepaymentId: r.id, chase: stage === 'overdue' ? 1 : 0 }} keep>
                           <Button variant="secondary" size="sm" pendingLabel="Sending…">
                             {stage === 'awaiting_details'
                               ? 'Ask for it'
@@ -167,7 +165,7 @@ export function Prepayments({
                                 ? 'Chase'
                                 : 'Send again'}
                           </Button>
-                        </form>
+                        </ActionForm>
                       )}
                       <form action={markPrepaymentSettled}>
                         <input type="hidden" name="prepaymentId" value={r.id} />

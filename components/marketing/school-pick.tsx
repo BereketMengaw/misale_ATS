@@ -1,6 +1,6 @@
 'use client'
 
-import Link from 'next/link'
+import Link from '@/components/link'
 import { useState } from 'react'
 import { assignSchools } from '@/app/(dash)/dashboard/marketing/actions'
 import type { ActionState } from '@/components/ui/action-form'

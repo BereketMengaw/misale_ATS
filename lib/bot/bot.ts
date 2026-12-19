@@ -4,6 +4,8 @@ import { copy, pick } from './copy'
 import { applyKeyboard, backKeyboard, editMenuKeyboard, mainMenu, openJobsKeyboard, profileKeyboard, registerKeyboard } from './keyboards'
 import { clearFlow, getSession, saveSession } from './session'
 import { logMessage } from './log'
+import { rememberBot, rememberedBot } from './identity'
+import { addTimeouts } from './timeouts'
 import { countApply, getJob, isLive, listOpenJobs } from './jobs'
 import { parseApplyPayload } from '@/lib/jobs/apply-link'
 import { isParentPayload, parseAdminPayload, parseFlyerPayload, parseParentPayload } from '@/lib/messaging/connect'
@@ -32,19 +34,48 @@ import { attachFile } from '@/lib/candidates/store'
 import { ACCEPTED_MIME, MAX_UPLOAD_BYTES } from '@/lib/candidates/files'
 
 let cached: Bot | null = null
+let starting: Promise<Bot> | null = null
 
 /**
- * One bot instance per warm lambda. grammY needs init() before handling an
- * update outside of long polling, so callers await getBot().
+ * One bot instance per warm lambda. grammY has to know who the bot is before it
+ * handles an update, so callers await getBot().
  */
 export async function getBot(): Promise<Bot> {
   if (cached) return cached
+  starting ??= start().finally(() => { starting = null })
+  return starting
+}
 
-  const bot = new Bot(env.telegramBotToken)
+async function start(): Promise<Bot> {
+  // Remembered, so a new server need not ask Telegram who it is.
+  const known = await rememberedBot()
+  const bot = new Bot(env.telegramBotToken, known ? { botInfo: known } : undefined)
+  addTimeouts(bot.api)
   register(bot)
-  await bot.init()
+  // Not bot.init(): that retries for as long as Telegram is down.
+  if (!bot.isInited()) {
+    bot.botInfo = await bot.api.getMe()
+    await rememberBot(bot.botInfo)
+  }
   cached = bot
   return bot
+}
+
+let nameFailedAt = 0
+
+/**
+ * The bot's name for a link on a page, or null. Never throws, and after a
+ * failure does not ask again for half a minute: the page must not wait.
+ */
+export async function botUsername(): Promise<string | null> {
+  if (!cached && Date.now() - nameFailedAt < 30_000) return null
+  try {
+    return (await getBot()).botInfo.username
+  } catch (err) {
+    nameFailedAt = Date.now()
+    console.error('could not read the bot name', err instanceof Error ? err.message : err)
+    return null
+  }
 }
 
 function register(bot: Bot) {

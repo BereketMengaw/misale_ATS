@@ -1,4 +1,5 @@
 import { requireOperator } from '@/lib/auth/operator'
+import { isPayable, type PayoutProvider } from '@/lib/candidates/payout-details'
 import { planMonths, type SkippedInvoice } from '@/lib/invoices/service'
 import { formatEtb } from '@/lib/money/commission'
 import { sumCents } from '@/lib/money/month'
@@ -21,6 +22,10 @@ export type AgencyDecision =
   | { kind: 'payouts-due'; key: string; title: string; detail: string; count: number; netCents: number; noAccount: number }
   | { kind: 'unmatched-payments'; key: string; title: string; detail: string; count: number }
 
+type PayTo = {
+  payout_provider: PayoutProvider | null; payout_account: string | null
+  payout_name: string | null; payout_bank: string | null
+}
 type CallRow = {
   id: number; parent_name: string | null; phone: string; grade: string | null; subject: string | null
   area: string | null; status: string; call_back_on: string | null
@@ -68,8 +73,8 @@ export async function loadAgencyDecisions(): Promise<{
     // Last month too: forgetting it is the costliest miss, and on the 1st it
     // would otherwise drop out of sight.
     load('invoices to make', () => planMonths([lastMonth, thisMonth]), []),
-    load('tutor payments to send', () => allRows<{ net_cents: number; candidates: { payout_account: string | null } | null }>((from, to) =>
-      db.from('payouts').select('net_cents, candidates(payout_account)').eq('status', 'due')
+    load('tutor payments to send', () => allRows<{ net_cents: number; candidates: PayTo | null }>((from, to) =>
+      db.from('payouts').select('net_cents, candidates(payout_provider, payout_account, payout_name, payout_bank)').eq('status', 'due')
         .lte('due_on', today).order('id').range(from, to)), []),
     load('unmatched payments', async () => (await db.from('payments').select('id', { count: 'exact', head: true })
       .is('invoice_id', null).is('prepayment_id', null).neq('matched_by', 'operator').throwOnError()).count, 0),
@@ -111,7 +116,10 @@ export async function loadAgencyDecisions(): Promise<{
 
   if (payouts.length > 0) {
     const netCents = sumCents(payouts.map((p) => p.net_cents))
-    const noAccount = payouts.filter((p) => !p.candidates?.payout_account).length
+    const noAccount = payouts.filter((p) => !p.candidates || !isPayable({
+      provider: p.candidates.payout_provider, account: p.candidates.payout_account,
+      name: p.candidates.payout_name, bank: p.candidates.payout_bank,
+    })).length
     rest.push({
       kind: 'payouts-due', key: 'payouts-due',
       title: `${payouts.length} tutor payment${payouts.length === 1 ? '' : 's'} to send`,

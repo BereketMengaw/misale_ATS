@@ -8,6 +8,8 @@ import {
   hired, notChosen, notChosenAfterShortlist, type JobSummary,
 } from './messages'
 import { introductionAm } from '@/lib/messaging/parent'
+import { notReachedSentence, type NotReached } from '@/lib/action-state'
+import { send, type Sent } from '@/lib/telegram/send'
 
 export type Release = 'on_hire' | 'after_first_payment' | 'never'
 
@@ -49,39 +51,43 @@ async function loadJob(jobId: number): Promise<JobRow | null> {
 }
 
 /** Send, but never let one unreachable tutor stop the rest. */
-async function tell(chatId: number | null, text: string, keyboard?: InlineKeyboard): Promise<boolean> {
-  if (!chatId) return false
-  try {
-    const bot = await getBot()
-    await bot.api.sendMessage(chatId, text, keyboard ? { reply_markup: keyboard } : undefined)
-    await logMessage({ direction: 'out', chatId, kind: 'hiring', payload: { text } })
-    return true
-  } catch (err) {
-    // A tutor who blocked the bot must not break a hire.
-    console.error('hiring message failed', err instanceof GrammyError ? err.description : err)
-    return false
-  }
+async function tell(chatId: number | null, text: string, keyboard?: InlineKeyboard): Promise<Sent> {
+  const sent = await send(chatId, text, keyboard ? { reply_markup: keyboard } : undefined)
+  if (sent.ok) await logMessage({ direction: 'out', chatId, kind: 'hiring', payload: { text } })
+  return sent
 }
 
 // ---------------------------------------------------------------------------
 // Presenting: the 3, then the 5
 // ---------------------------------------------------------------------------
 
-export type PresentResult = { presented: number; messaged: number; error?: string }
+export type PresentResult = {
+  presented: number
+  messaged: number
+  reached: string[]
+  notReached: NotReached[]
+  error?: string
+}
 
 /**
  * Take the top N applicants who have not been presented yet, freeze their
  * scores into a batch, and ask each to accept the commission.
+ *
+ * A tutor counts as asked only once Telegram has taken the message. The rest go
+ * back to 'applied', marked, and `again` asks those and nobody else.
  */
 export async function presentBatch(
   jobId: number,
   size: number,
   operatorId: string | null,
+  again = false,
 ): Promise<PresentResult> {
+  const none = (error: string): PresentResult => ({ presented: 0, messaged: 0, reached: [], notReached: [], error })
   const job = await loadJob(jobId)
-  if (!job) return { presented: 0, messaged: 0, error: 'Job not found.' }
+  if (!job) return none('Job not found.')
 
-  const eligible = (await applicantsFor(jobId)).filter((a) => !a.rank.excluded && a.status === 'applied')
+  const askable = (await applicantsFor(jobId)).filter((a) => !a.rank.excluded && a.status === 'applied')
+  const eligible = askable.filter((a) => a.notReached === again)
 
   // Chosen, marked and recorded under one lock. Those messages cannot be
   // unsent, so only whoever the database gives back is messaged.
@@ -90,36 +96,53 @@ export async function presentBatch(
     p_size: size,
     p_ranked: eligible.map((a) => ({ id: a.applicationId, score: a.rank.score, breakdown: a.rank.breakdown })),
     p_operator: operatorId,
+    p_again: again,
   })
-  if (error) return { presented: 0, messaged: 0, error: error.message }
+  if (error) return none(error.message)
 
   const { outcome, application_ids: ids } = (data as { outcome: string; application_ids: number[] }[])[0]
   if (outcome !== 'asked') {
-    return {
-      presented: 0, messaged: 0,
-      error:
-        outcome === 'just-asked' ? 'You asked tutors a moment ago. Wait a few seconds.'
-        : outcome === 'closed' ? 'This job is not live.'
-        : 'Nobody new to present.',
-    }
+    return none(
+      outcome === 'just-asked' ? 'You asked tutors a moment ago. Wait a few seconds.'
+      : outcome === 'closed' ? 'This job is not live.'
+      : again ? 'Nobody is left to ask again.'
+      : askable.length > 0 ? `Nobody new to ask. ${askable.length} could not be reached: ask them again, or call them.`
+      : 'Nobody new to present.')
   }
   const chosen = eligible.filter((a) => ids.includes(a.applicationId))
 
   const offer = commissionOffer(job, job.commission_percent)
-  let messaged = 0
-
-  for (const a of chosen) {
-    const sent = await tell(
+  // Together, so a Telegram that does not answer is waited for once.
+  const results = await Promise.all(chosen.map(async (a) => ({
+    a,
+    sent: await tell(
       a.chatId,
       offer,
       new InlineKeyboard()
         .text('Accept', `comm:${a.applicationId}:yes`)
         .text('Decline', `comm:${a.applicationId}:no`),
-    )
-    if (sent) messaged++
+    ),
+  })))
+
+  const reached = results.filter((r) => r.sent.ok).map((r) => r.a)
+  const missed = results.filter((r) => !r.sent.ok).map((r) => r.a)
+  const db = supabaseAdmin()
+  if (reached.length > 0) {
+    await db.from('applications').update({ not_reached_at: null })
+      .in('id', reached.map((a) => a.applicationId)).throwOnError()
+  }
+  if (missed.length > 0) {
+    // Unless they have answered already: a message can arrive without our knowing.
+    await db.from('applications').update({ status: 'applied', not_reached_at: new Date().toISOString() })
+      .in('id', missed.map((a) => a.applicationId)).eq('status', 'shortlisted').throwOnError()
   }
 
-  return { presented: chosen.length, messaged }
+  return {
+    presented: chosen.length,
+    messaged: reached.length,
+    reached: reached.map((a) => a.name),
+    notReached: results.flatMap((r) => (r.sent.ok ? [] : [{ name: r.a.name, reason: r.sent.reason }])),
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -134,7 +157,7 @@ export async function recordCommissionDecision(
 
   const { data: app } = await db
     .from('applications')
-    .select('id, job_post_id, status')
+    .select('id, job_post_id, status, not_reached_at')
     .eq('id', applicationId)
     .maybeSingle()
     .throwOnError()
@@ -143,7 +166,8 @@ export async function recordCommissionDecision(
   // Once a job is decided, a late tap must not reopen anything.
   const job = await loadJob(app.job_post_id)
   if (!job || job.status !== 'open') return null
-  if (app.status !== 'shortlisted') return null
+  // 'applied' and not reached: Telegram never confirmed it, yet here is the answer.
+  if (app.status !== 'shortlisted' && !(app.status === 'applied' && app.not_reached_at)) return null
 
   const { data: recorded } = await db
     .from('applications')
@@ -151,9 +175,10 @@ export async function recordCommissionDecision(
       status: accepted ? 'commission_agreed' : 'rejected',
       commission_at: accepted ? new Date().toISOString() : null,
       decided_at: new Date().toISOString(),
+      not_reached_at: null,
     })
     .eq('id', applicationId)
-    .eq('status', 'shortlisted')
+    .in('status', ['shortlisted', 'applied'])
     .select('id')
     .throwOnError()
   if (!recorded.length) return null
@@ -173,6 +198,11 @@ export type HireResult = {
   toldShortlisted?: number
   toldOthers?: number
   parentMessage?: string
+  /** The tutor who was hired. Absent when an earlier tap did it. */
+  hiredName?: string
+  /** Who was told, and who was not. The hired tutor comes first. */
+  reached?: string[]
+  notReached?: NotReached[]
   /** What did not finish after the hire itself was saved. Whole sentences. */
   problems?: string[]
 }
@@ -256,22 +286,33 @@ export async function hireCandidate(applicationId: number, operatorId: string | 
     candidate?.chat_id ?? null,
     hired(job, parentName, job.commission_percent, release, client?.phone ?? null),
   )
-  if (!told) problems.push('The tutor could not be told on Telegram. Call them.')
+  const hiredName = candidate?.full_name ?? 'The tutor'
+  const reached: string[] = told.ok ? [hiredName] : []
+  const notReached: NotReached[] = told.ok ? [] : [{ name: hiredName, reason: told.reason }]
+  if (!told.ok) {
+    problems.push(
+      `${hiredName} was not told (${told.reason}). Call them.` +
+      (prepaymentId !== null ? ' They were not asked for the pre-payment either: ask from Money.' : ''))
+  }
 
-  if (prepaymentId !== null) {
+  if (told.ok && prepaymentId !== null) {
     const owed = prepaymentId
-    await then('The tutor was not asked for the pre-payment. Ask from Money.', async () => {
+    const problem = 'The tutor was not asked for the pre-payment. Ask from Money.'
+    await then(problem, async () => {
       const { notifyPrepayment } = await import('@/lib/prepayments/service')
-      await notifyPrepayment(owed)
+      const asked = await notifyPrepayment(owed)
+      if (!asked.ok) throw new Error(asked.reason)
     })
   }
 
   // And where THEY are paid. Asked now, while there is a reason to ask —
   // `payouts` has always known what a tutor is owed and never where to send
   // it, which left the operator remembering it or asking by hand.
-  if (candidate?.chat_id && !candidate.payout_account) {
+  if (told.ok && candidate?.chat_id && !candidate.payout_account) {
     const { askForPayoutDetails } = await import('@/lib/bot/flows/payout')
-    await askForPayoutDetails(candidate.telegram_id, candidate.chat_id)
+    if (!(await askForPayoutDetails(candidate.telegram_id, candidate.chat_id))) {
+      problems.push(`${hiredName} was not asked where to be paid. Add it on their page.`)
+    }
   }
 
   // 4. Close out everyone else. Nobody is left waiting on a reply that never comes.
@@ -281,32 +322,51 @@ export async function hireCandidate(applicationId: number, operatorId: string | 
   await then('Some other applicants were not told.', async () => {
     const { data: others } = await db
       .from('applications')
-      .select('id, status, candidates(chat_id)')
+      .select('id, status, candidates(full_name, chat_id)')
       .eq('job_post_id', job.id)
       .neq('id', applicationId)
       .throwOnError()
 
-    for (const other of others) {
-      const chatId = (other.candidates as unknown as { chat_id: number | null } | null)?.chat_id ?? null
+    const missed: NotReached[] = []
+    const closeOne = async (other: (typeof others)[number]) => {
+      const who = other.candidates as unknown as { full_name: string | null; chat_id: number | null } | null
+      const name = who?.full_name ?? 'Unnamed'
       const wasShortlisted = other.status === 'shortlisted' || other.status === 'commission_agreed'
 
-      const sent = await tell(chatId, wasShortlisted ? notChosenAfterShortlist(job) : notChosen(job))
-      if (sent) wasShortlisted ? toldShortlisted++ : toldOthers++
+      const sent = await tell(who?.chat_id ?? null, wasShortlisted ? notChosenAfterShortlist(job) : notChosen(job))
+      if (sent.ok) {
+        wasShortlisted ? toldShortlisted++ : toldOthers++
+        reached.push(name)
+      } else {
+        missed.push({ name, reason: sent.reason })
+      }
 
       const { error } = await db
         .from('applications')
         .update({
           status: wasShortlisted ? 'rejected' : 'pooled',
-          closed_message_at: sent ? new Date().toISOString() : null,
+          closed_message_at: sent.ok ? new Date().toISOString() : null,
         })
         .eq('id', other.id)
       if (error) console.error(`application ${other.id} was told but not closed`, error.message)
     }
+    // A few at a time: one by one, a Telegram that does not answer costs ten seconds each.
+    for (let i = 0; i < others.length; i += 10) await Promise.all(others.slice(i, i + 10).map(closeOne))
+    if (missed.length > 0) problems.push(`Not chosen, and not told: ${notReachedSentence(missed)}`)
+    notReached.push(...missed)
   })
 
   // 5. Rewrite every channel post in place: it keeps its views and position.
   const posts = await markPostsFilled(job.id)
   if (posts.postsFailed > 0) problems.push('Some channel posts still look open. Change them by hand.')
+  await then('Could not check for channel posts the bot cannot change.', async () => {
+    const { data: unseen } = await db
+      .from('post_publications').select('channels(title)')
+      .eq('job_post_id', job.id).eq('method', 'bot').is('message_id', null)
+      .or('posted_at.not.is.null,sending_at.not.is.null').throwOnError()
+    const where = unseen.map((p) => (p.channels as unknown as { title: string } | null)?.title).filter(Boolean)
+    if (where.length > 0) problems.push(`The bot cannot change the post in ${where.join(', ')}. Change it by hand.`)
+  })
 
   return {
     ok: true,
@@ -314,6 +374,9 @@ export async function hireCandidate(applicationId: number, operatorId: string | 
     toldShortlisted,
     toldOthers,
     parentMessage,
+    hiredName,
+    reached,
+    notReached,
     problems,
   }
 }
@@ -453,7 +516,9 @@ export async function closeJobWithReason(jobId: number, reason: string): Promise
 
   const [{ count: byHand }, { count: waiting }] = await Promise.all([
     db.from('post_publications').select('id', { count: 'exact', head: true })
-      .eq('job_post_id', jobId).is('message_id', null).not('posted_at', 'is', null).throwOnError(),
+      .eq('job_post_id', jobId).is('message_id', null)
+      // Including one Telegram never answered about, which may be up.
+      .or('posted_at.not.is.null,sending_at.not.is.null').throwOnError(),
     db.from('applications').select('id', { count: 'exact', head: true })
       .eq('job_post_id', jobId).in('status', ['shortlisted', 'presented', 'commission_agreed']).throwOnError(),
   ])

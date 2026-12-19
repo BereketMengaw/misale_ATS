@@ -1,5 +1,5 @@
 import { requireOperator } from '@/lib/auth/operator'
-import Link from 'next/link'
+import Link from '@/components/link'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { DEFAULT_AREAS, EDUCATION, EXPERIENCE, GRADE_BANDS, labelFor } from '@/lib/candidates/options'
 import {

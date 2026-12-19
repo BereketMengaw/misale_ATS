@@ -1,5 +1,6 @@
 import { requireOperator } from '@/lib/auth/operator'
 import { getBot } from './bot'
+import { rememberBot } from './identity'
 
 export type BotHealth =
   | { ok: true; username: string; webhookUrl: string; pending: number; lastError?: string }
@@ -10,7 +11,12 @@ export async function botHealth(): Promise<BotHealth> {
   await requireOperator()
   try {
     const bot = await getBot()
-    const info = await bot.api.getWebhookInfo()
+    const [info, me] = await Promise.all([bot.api.getWebhookInfo(), bot.api.getMe()])
+    // The one place a new name in BotFather is noticed.
+    if (me.username !== bot.botInfo.username) {
+      bot.botInfo = me
+      await rememberBot(me)
+    }
     return {
       ok: true,
       username: bot.botInfo.username,

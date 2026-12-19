@@ -1,5 +1,5 @@
 import { requireOperator } from '@/lib/auth/operator'
-import Link from 'next/link'
+import Link from '@/components/link'
 import { notFound } from 'next/navigation'
 import { costLabel } from '@/lib/marketing/results'
 import { loadCampaign } from '@/lib/marketing/service'

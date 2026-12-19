@@ -1,6 +1,8 @@
 'use client'
 
+import type { ReachState } from '@/lib/action-state'
 import { FormMessage, useKeptForm } from './form'
+import { useShowResult } from './show-result'
 
 export type ActionState = { error?: string; ok?: string }
 
@@ -16,14 +18,34 @@ export function ActionForm({
   fields,
   children,
   className = '',
+  keep = false,
+  about,
+  askAgainJob,
 }: {
   action: (prev: ActionState, formData: FormData) => Promise<ActionState>
   /** Hidden inputs the action needs, as name → value. */
   fields: Record<string, string | number>
   children: React.ReactNode
   className?: string
+  /** The row goes once its work is done: show the answer where it stays, not here. */
+  keep?: boolean
+  /** What a kept answer is about, as its row is no longer there to say so. */
+  about?: string
+  /** The job to offer "Ask again" for, when the action could not reach somebody. */
+  askAgainJob?: number
 }) {
-  const { state, form } = useKeptForm(action, {} as ActionState)
+  const show = useShowResult()
+  const { state, form } = useKeptForm(async (prev: ActionState, data: FormData) => {
+    const result: ReachState = await action(prev, data)
+    if (!keep) return result
+    const missed = result.notReached ?? []
+    const say = (text?: string) => text && about ? `${about}: ${text}` : text
+    show({
+      ok: say(result.ok), error: say(result.error),
+      askAgain: askAgainJob && missed.length > 0 ? { jobId: askAgainJob, names: missed.map((m) => m.name) } : undefined,
+    })
+    return {}
+  }, {} as ActionState)
 
   return (
     <form {...form} className={className}>

@@ -7,6 +7,7 @@ import { offerTerms } from '@/lib/ui/labels'
 import { genderExcluded } from '@/lib/scoring/rank'
 import { openQuitNotices } from '@/lib/notices/service'
 import { allRows } from '@/lib/supabase/rows'
+import { failedPosts } from '@/lib/telegram/publish'
 import { loadAgencyDecisions, type AgencyDecision } from './agency'
 import { jobState, type JobTally } from './job-state'
 import { collectSources } from './sources'
@@ -35,6 +36,11 @@ export type Decision =
   | { kind: 'present'; key: string; title: string; detail: string; jobId: number; size: number; terms: string }
   | { kind: 'blocked'; key: string; title: string; detail: string; jobId: number }
   | { kind: 'publish'; key: string; title: string; detail: string; jobId: number }
+  /**
+   * `unsure`: Telegram never answered, so it may be there. Offer "send again"
+   * (retryPost with `attempt`) and "it is there" (markPostThere).
+   */
+  | { kind: 'post-failed'; key: string; title: string; detail: string; jobId: number; channelId: number; channel: string; reason: string; unsure: boolean; attempt: string | null }
   | { kind: 'chase'; key: string; title: string; detail: string; invoiceId: number; late: boolean }
   | { kind: 'prepay'; key: string; title: string; detail: string; prepaymentId: number; late: boolean }
   | { kind: 'quit'; key: string; title: string; detail: string; noticeId: number; said: string; phone: string | null; placementId: number | null; jobId: number | null; ended: boolean }
@@ -76,7 +82,7 @@ type OwingRow = {
   paid_at: string | null; candidates: { full_name: string | null } | null
 }
 
-const line = (job: JobLine) => `${job.subject} · ${job.grade} · ${job.area}`
+const line = (job: Omit<JobLine, 'id'>) => `${job.subject} · ${job.grade} · ${job.area}`
 
 /**
  * Cached per request so the nav badge and the page itself cost one round of
@@ -90,12 +96,13 @@ export const loadToday = cache(async function loadToday(): Promise<Today> {
   const now = new Date()
   const { load, problems } = collectSources()
 
-  const [desk, notices, accepted, live, drafts, outbox, unpaid, prepayments, totals] = await Promise.all([
+  const [desk, notices, accepted, live, drafts, broken, outbox, unpaid, prepayments, totals] = await Promise.all([
     loadAgencyDecisions(),
     load('tutors who are stopping', openQuitNotices, []),
     load('tutors who accepted', loadAccepted, []),
     load('live jobs', () => loadLiveJobs(now, load), { count: 0, decisions: [] }),
     load('draft jobs', () => loadDrafts(now), []),
+    load('channel posts that failed', failedPosts, []),
     load('messages to send', () => allRows<OutboxRow>((from, to) =>
       supabaseAdmin().from('outbox').select('id, recipient, phone, body, purpose, invoice_id')
         .eq('status', 'pending').order('created_at').order('id').range(from, to)), []),
@@ -128,7 +135,14 @@ export const loadToday = cache(async function loadToday(): Promise<Today> {
       ...desk.calls,
       ...accepted,
       ...live.decisions,
-      ...drafts,
+      ...broken.map((p): Decision => ({
+        kind: 'post-failed', key: `post-${p.publicationId}`,
+        title: p.state === 'unknown' ? `Check the post in ${p.channel}` : `The post did not reach ${p.channel}`,
+        detail: line(p.job), jobId: p.jobId, channelId: p.channelId, channel: p.channel,
+        reason: p.reason!, unsure: p.state === 'unknown', attempt: p.attempt,
+      })),
+      // A post that failed has its own row. "Publish it" as well would be a dead end.
+      ...drafts.filter((d) => d.kind !== 'publish' || !broken.some((p) => p.jobId === d.jobId)),
       ...toChases(outbox, unpaid, now),
       ...prepayments,
       ...desk.rest,
@@ -185,9 +199,9 @@ async function loadLiveJobs(
   const ids = jobs.map((j) => j.id)
   // Together, because a job judged on half of this would be judged wrong.
   const facts = await load('applicants', () => Promise.all([
-    allRows<{ job_post_id: number; status: string; candidates: { gender: string | null } | null }>(
+    allRows<{ job_post_id: number; status: string; not_reached_at: string | null; candidates: { gender: string | null } | null }>(
       (from, to) =>
-        db.from('applications').select('id, job_post_id, status, candidates(gender)')
+        db.from('applications').select('id, job_post_id, status, not_reached_at, candidates(gender)')
           .in('job_post_id', ids).order('id').range(from, to)),
     allRows<{ job_post_id: number; created_at: string }>((from, to) =>
       db.from('presentation_batches').select('job_post_id, created_at')
@@ -214,10 +228,13 @@ async function loadLiveJobs(
       expiresAt: job.expires_at,
     }
     let barredBy: string | null = null
+    let unreached = 0
     for (const app of apps) {
       if (app.job_post_id !== job.id) continue
       tally.total += 1
       if (['commission_agreed', 'hired'].includes(app.status)) tally.accepted += 1
+      // Telegram did not deliver it, so they were not asked.
+      else if (app.not_reached_at) unreached += 1
       else if (['shortlisted', 'presented'].includes(app.status)) tally.asked += 1
       // On a live job, the only way to be rejected is to decline.
       else if (app.status === 'rejected') tally.declined += 1
@@ -236,6 +253,7 @@ async function loadLiveJobs(
     const posted = `posted ${age} day${age === 1 ? '' : 's'} ago`
     const size = Math.min(3, tally.eligible)
     const terms = offerTerms(Number(job.rate_amount), job.rate_period, Number(job.commission_percent)).sentence
+    const missed = unreached > 0 ? `${unreached} could not be reached on Telegram` : null
     const base = { key: `${state}-${job.id}`, jobId: job.id }
 
     if (state === 'present') {
@@ -248,13 +266,13 @@ async function loadLiveJobs(
       decisions.push({
         ...base, kind: state,
         title: `${tally.total} applicant${tally.total === 1 ? '' : 's'}, but ${tally.total === 1 ? 'none' : 'nobody'} you can ask`,
-        detail: `${where} · ${barredBy ?? 'nobody is eligible'}`,
+        detail: `${where} · ${[missed, barredBy].filter(Boolean).join(' · ') || 'nobody is eligible'}`,
       })
     } else if (state === 'nobody-said-yes') {
       decisions.push({
         ...base, kind: state, size, terms,
         title: 'Nobody has said yes',
-        detail: `${where} · ${tally.declined} declined, ${tally.asked} no answer · ${size > 0 ? `${tally.eligible} more to ask` : 'nobody left to ask'}`,
+        detail: `${where} · ${tally.declined} declined, ${tally.asked} no answer · ${missed ? `${missed} · ` : ''}${size > 0 ? `${tally.eligible} more to ask` : 'nobody left to ask'}`,
       })
     } else if (state === 'no-applicants') {
       decisions.push({ ...base, kind: state, title: 'Nobody has applied', detail: `${where} · ${posted}` })

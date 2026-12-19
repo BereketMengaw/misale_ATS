@@ -12,6 +12,7 @@ import { supabaseAdmin } from '@/lib/supabase/admin'
 import { normalizeFormData, parseJobFields, toAiFields } from '@/lib/jobs/fields'
 import { writePost } from '@/lib/ai/provider'
 import { leadPhone } from '@/lib/leads/to-job'
+import { notReachedSentence, type ReachState } from '@/lib/action-state'
 import type { ActionState } from '@/components/ui/action-form'
 
 export type FormState = { errors?: Record<string, string> }
@@ -173,7 +174,7 @@ export async function markManualPosted(formData: FormData): Promise<void> {
 function failed(err: unknown) {
   console.error('a job action failed', err instanceof Error ? err.message : err)
   return {
-    ok: false as const, presented: 0, messaged: 0,
+    ok: false as const, presented: 0, messaged: 0, reached: [], notReached: [],
     error: 'Something went wrong. Look at the job before you try again.',
   }
 }
@@ -185,17 +186,24 @@ function failed(err: unknown) {
  * applicant the job's gender preference bars, for instance — and swallowing
  * that left the operator clicking a button that did nothing.
  */
-export async function presentTop(
-  _prev: ActionState,
-  formData: FormData,
-): Promise<ActionState> {
-  if (!(await currentOperator())) return NOT_OPERATOR
-  const jobId = Number(formData.get('id'))
-  const size = Number(formData.get('size'))
+export async function presentTop(_prev: ActionState, formData: FormData): Promise<ReachState> {
+  const operator = await currentOperator()
+  if (!operator) return NOT_OPERATOR
+  return ask(operator, Number(formData.get('id')), Number(formData.get('size')), false)
+}
+
+/** Ask only the tutors Telegram could not reach last time. Field: `id`, the job. */
+export async function askAgain(_prev: ActionState, formData: FormData): Promise<ReachState> {
+  const operator = await currentOperator()
+  if (!operator) return NOT_OPERATOR
+  return ask(operator, Number(formData.get('id')), 20, true)
+}
+
+async function ask(operator: string, jobId: number, size: number, again: boolean): Promise<ReachState> {
   if (!jobId || !size) return { error: 'Missing job.' }
 
   const { presentBatch } = await import('@/lib/hiring/service')
-  const result = await presentBatch(jobId, size, await currentOperator()).catch(failed)
+  const result = await presentBatch(jobId, size, operator, again).catch(failed)
 
   revalidatePath(`/dashboard/jobs/${jobId}`)
   revalidatePath('/dashboard')
@@ -203,19 +211,20 @@ export async function presentTop(
 
   if (result.error) return { error: result.error }
   if (result.presented === 0) return { error: 'Nobody new to ask.' }
-  if (result.messaged < result.presented) {
-    return {
-      ok: `Asked ${result.presented}, but only ${result.messaged} could be reached on Telegram.`,
-    }
+  const { reached, notReached } = result
+  const missed = notReachedSentence(notReached)
+  if (reached.length === 0) return { error: `Nobody was asked. ${missed}`, reached, notReached }
+  return {
+    ok: `Asked ${reached.length}: ${reached.join(', ')}.${missed && ` ${missed} They were not asked.`}`,
+    reached, notReached,
   }
-  return { ok: `Asked ${result.presented}.` }
 }
 
 /**
  * Hire. Closes the job, tells the tutor, tells everyone else honestly, and
  * rewrites every channel post to FILLED.
  */
-export async function hire(_prev: ActionState, formData: FormData): Promise<ActionState> {
+export async function hire(_prev: ActionState, formData: FormData): Promise<ReachState> {
   if (!(await currentOperator())) return NOT_OPERATOR
   const jobId = Number(formData.get('id'))
   const applicationId = Number(formData.get('applicationId'))
@@ -229,7 +238,16 @@ export async function hire(_prev: ActionState, formData: FormData): Promise<Acti
   revalidatePath('/dashboard')
 
   if (!result.ok) return { error: result.error }
-  return result.problems?.length ? { error: `Hired, but not everything finished. ${result.problems.join(' ')}` } : {}
+  if (!result.hiredName) return { ok: 'Already hired.' }
+  const { reached = [], notReached = [] } = result
+  if (result.problems?.length) {
+    return { error: `Hired, but not everything finished. ${result.problems.join(' ')}`, reached, notReached }
+  }
+  const others = reached.length - 1
+  return {
+    ok: `Hired. ${result.hiredName} was told${others > 0 ? `, and ${others} other${others === 1 ? '' : 's'}` : ''}.`,
+    reached, notReached,
+  }
 }
 
 /** Kept for the form that calls it without showing a result. See addParent. */
@@ -437,16 +455,61 @@ export async function approveAndPost(_prev: ActionState, formData: FormData): Pr
   }
   refreshJob(id)
 
-  const posted = outcomes.filter((o) => o.ok && o.method === 'bot').length
-  const byHand = outcomes.filter((o) => o.ok && o.method === 'manual').length
-  const failed = outcomes.filter((o) => !o.ok)
+  const posted = outcomes.filter((o) => o.state === 'posted').length
+  const byHand = outcomes.filter((o) => o.state === 'by-hand').length
+  const failed = outcomes.filter((o) => o.state === 'failed')
+  const unsure = outcomes.filter((o) => o.state === 'unknown')
+  const sending = outcomes.filter((o) => o.state === 'sending')
   const parts = [
     posted > 0 ? `Posted to ${posted} channel${posted === 1 ? '' : 's'}.` : '',
     byHand > 0 ? `${byHand} to post by hand: copy the text below.` : '',
     failed.length > 0 ? `Failed: ${failed.map((o) => `${o.channelTitle} (${o.detail})`).join(', ')}.` : '',
+    ...unsure.map((o) => `${o.channelTitle}: ${o.detail}`),
+    sending.length > 0 ? `Being posted right now: ${sending.map((o) => o.channelTitle).join(', ')}.` : '',
   ].filter(Boolean)
   if (parts.length === 0) return { error: 'Approved, but none of those channels were found.' }
-  return failed.length > 0 ? { error: parts.join(' ') } : { ok: parts.join(' ') }
+  return failed.length + unsure.length > 0 ? { error: parts.join(' ') } : { ok: parts.join(' ') }
+}
+
+const onePost = z.object({ id: rowId, channelId: rowId, attempt: z.string().max(60).nullable().optional() })
+
+/**
+ * Send a post that did not arrive again, to its one channel.
+ *
+ * When Telegram never answered, the post may be there. Then it refuses unless
+ * the form carries `attempt` (from channelPosts or Today), which is his word
+ * that he looked and that one is not there.
+ */
+export async function retryPost(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const operator = await currentOperator()
+  if (!operator) return NOT_OPERATOR
+  const parsed = onePost.safeParse(normalizeFormData(formData))
+  if (!parsed.success) return { error: firstProblem(parsed.error) }
+  const { id, channelId, attempt } = parsed.data
+
+  const { retryPublication } = await import('@/lib/telegram/publish')
+  const result = await retryPublication(id, channelId, operator, attempt ?? null).catch(postFailed)
+  refreshJob(id)
+  return result.ok ? { ok: result.message } : { error: result.message }
+}
+
+/** "It is there": Telegram never answered, he looked, and the post is up. Fields: `id`, `channelId`. */
+export async function markPostThere(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  const operator = await currentOperator()
+  if (!operator) return NOT_OPERATOR
+  const parsed = onePost.safeParse(normalizeFormData(formData))
+  if (!parsed.success) return { error: firstProblem(parsed.error) }
+  const { id, channelId } = parsed.data
+
+  const { confirmPublication } = await import('@/lib/telegram/publish')
+  const result = await confirmPublication(id, channelId, operator).catch(postFailed)
+  refreshJob(id)
+  return result.ok ? { ok: result.message } : { error: result.message }
+}
+
+function postFailed(err: unknown) {
+  console.error('a post action failed', err instanceof Error ? err.message : err)
+  return { ok: false, message: 'Something went wrong. Look at the channel before you try again.' }
 }
 
 export async function closeJob(_prev: ActionState, formData: FormData): Promise<ActionState> {

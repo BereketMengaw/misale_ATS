@@ -3,6 +3,8 @@ import { notFound } from 'next/navigation'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { applicantsFor } from '@/lib/scoring/board'
 import { previewPool } from '@/lib/talent/service'
+import { channelPosts } from '@/lib/telegram/publish'
+import type { PublicationState } from '@/lib/telegram/publication-state'
 import { formatEtb, prepaymentCents, split } from '@/lib/money/commission'
 import { jobLabel, rateSuffix } from '@/lib/ui/labels'
 import { addisToday } from '@/lib/plan/week'
@@ -48,12 +50,13 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   if (!job) notFound()
 
   // All of it or none: without the posts already made, this page would offer to post again.
-  const [{ data: publications }, { data: channels }, applicants, { data: matches }, { data: placement }] =
+  const [{ data: publications }, posts, { data: channels }, applicants, { data: matches }, { data: placement }] =
     await Promise.all([
       db
         .from('post_publications')
         .select('id, channel_id, method, posted_at, apply_count, error, channels(title)')
         .eq('job_post_id', jobId).throwOnError(),
+      channelPosts(jobId),
       db.from('channels').select('id, title, kind').eq('active', true).order('id').throwOnError(),
       applicantsFor(jobId),
       db
@@ -79,12 +82,19 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   const preview = job.status === 'open' ? await previewPool(jobId) : null
 
   const approved = Boolean(job.approved_at)
-  const published = pubs.length > 0
-  const failedPosts = pubs.filter((p) => p.error).length
-  const byHand = pubs.filter((p) => !p.error && !p.posted_at).length
+  const published = posts.length > 0
+  const inState = (...s: PublicationState[]) => posts.filter((p) => s.includes(p.state)).length
+  const failedPosts = inState('failed')
+  const toCheck = inState('unknown')
+  const sending = inState('sending')
+  const byHand = inState('by-hand')
+  // Done only when every channel really has the post.
+  const allPosted = published && inState('posted') === posts.length
   const filled = job.status === 'closed_filled'
   const closed = job.status === 'closed_cancelled' || job.status === 'expired'
   const open = job.status === 'open'
+  // A job stays a draft until one post is really up.
+  const live = open || job.status === 'draft'
   const outOfDays = open && job.expires_at !== null && new Date(job.expires_at) < new Date()
   const accepted = applicants.find((a) => a.status === 'commission_agreed')
   const asked = applicants.filter((a) =>
@@ -96,7 +106,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   const current: string = closed ? '' : filled ? (client ? 'placement' : 'parent') : !approved
     ? 'post'
     // Still his to finish while a channel waits for him, until somebody applies.
-    : !published || (open && applicants.length === 0 && failedPosts + byHand > 0)
+    : !published || (live && applicants.length === 0 && !allPosted)
       ? 'publishing'
       : open && !accepted && applicants.length === 0
         ? 'pool'
@@ -151,7 +161,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
         steps={[
           { label: 'Written', state: 'done' },
           { label: 'Approved', state: state('post', approved) },
-          { label: 'Published', state: state('publishing', published) },
+          { label: 'Published', state: state('publishing', allPosted) },
           { label: 'Applicants', state: state('applicants', applicants.length > 0) },
           { label: 'Hired', state: filled ? 'done' : accepted ? 'current' : 'todo' },
           { label: 'Introduced', state: state('parent', filled && Boolean(client)) },
@@ -220,12 +230,14 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
         <Phase
           id="publishing"
           title="Publishing"
-          state={state('publishing', published)}
+          state={state('publishing', allPosted)}
           summary={
             published
               ? [
-                  `${pubs.length} channel${pubs.length === 1 ? '' : 's'}`,
+                  `In ${inState('posted')} of ${posts.length} channel${posts.length === 1 ? '' : 's'}`,
                   failedPosts > 0 ? `${failedPosts} failed` : '',
+                  toCheck > 0 ? `${toCheck} to check` : '',
+                  sending > 0 ? `${sending} being posted` : '',
                   byHand > 0 ? `${byHand} to post by hand` : '',
                   `${taps} apply tap${taps === 1 ? '' : 's'}`,
                 ].filter(Boolean).join(' · ')
@@ -234,7 +246,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
                 : 'Approve it first'
           }
         >
-          <PublishPanel jobId={job.id} approved={approved} publications={pubs} channels={channels ?? []} />
+          <PublishPanel jobId={job.id} approved={approved} live={live} posts={posts} channels={channels ?? []} />
         </Phase>
 
         {(open || sent.length > 0) && (

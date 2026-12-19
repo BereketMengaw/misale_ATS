@@ -1,41 +1,39 @@
 'use client'
 
-import Link from 'next/link'
 import {
   generateInvoices, queueAllInvoices, type GenerateState, type QueueAllState,
 } from '@/app/(dash)/dashboard/money/actions'
 import { Button } from '@/components/ui/button'
 import { FormMessage, useKeptForm } from '@/components/ui/form'
+import { Problems } from '@/components/ui/problems'
+import { useShowResult } from '@/components/ui/show-result'
 import { inputClass, type Size, type Variant } from '@/components/ui/styles'
 
-type Item = { key: number; href: string; name: string; reason: string }
+const jobItem = (s: { placementId: number; jobId: number; job: string; reason: string }) =>
+  ({ key: s.placementId, href: `/dashboard/jobs/${s.jobId}`, name: s.job, reason: s.reason })
 
-/** Every one by name with its reason, because "3 skipped" is not something he can act on. */
-export function Problems({ title, items }: { title: string; items: Item[] }) {
-  if (items.length === 0) return null
-  return (
-    <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-left text-sm text-amber-900">
-      <p className="font-semibold">{title}</p>
-      <ul className="mt-1 divide-y divide-amber-200">
-        {items.map((i) => (
-          <li key={i.key} className="py-1.5">
-            <Link href={i.href} className="font-semibold underline underline-offset-4">{i.name}</Link>
-            <span className="block">{i.reason[0]?.toUpperCase()}{i.reason.slice(1)}.</span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
-}
+const listsOf = (state: GenerateState) => [
+  { title: 'Not billed', items: (state.skipped ?? []).filter((s) => s.code !== 'already-made').map(jobItem) },
+  { title: 'Check before you send', items: (state.flagged ?? []).map(jobItem) },
+]
 
-/** Makes one month's drafts. With `fixed`, the month is already decided and only the button shows. */
+/**
+ * Makes one month's drafts. With `fixed`, as on Today, the month is already
+ * decided, only the button shows, and the answer outlives the row.
+ */
 export function GenerateForm({ period, fixed = false, variant = 'primary', size = 'md' }: {
   period: string; fixed?: boolean; variant?: Variant; size?: Size
 }) {
-  const { state, form } = useKeptForm(generateInvoices, {} as GenerateState)
-  const skipped = (state.skipped ?? []).filter((s) => s.code !== 'already-made')
-  const jobItem = (s: { placementId: number; jobId: number; job: string; reason: string }) =>
-    ({ key: s.placementId, href: `/dashboard/jobs/${s.jobId}`, name: s.job, reason: s.reason })
+  const show = useShowResult()
+  const { state, form } = useKeptForm(async (prev: GenerateState, data: FormData) => {
+    const result = await generateInvoices(prev, data)
+    // The lists leave these out, so the count has to explain them.
+    const made = (result.skipped ?? []).filter((s) => s.code === 'already-made').length
+    if (result.ok && made > 0) result.ok += `. ${made} of those skipped already ${made === 1 ? 'has its' : 'have their'} invoice.`
+    if (!fixed) return result
+    show({ ok: result.ok, error: result.error, lists: listsOf(result) })
+    return {}
+  }, {} as GenerateState)
 
   return (
     <form {...form} className="w-full space-y-2 sm:w-auto sm:max-w-md">
@@ -47,8 +45,7 @@ export function GenerateForm({ period, fixed = false, variant = 'primary', size 
       </div>
       {!fixed && <p className="text-xs text-neutral-600">One for each running placement. Doing it twice changes nothing.</p>}
       <FormMessage state={state} />
-      <Problems title="Not billed" items={skipped.map(jobItem)} />
-      <Problems title="Check before you send" items={(state.flagged ?? []).map(jobItem)} />
+      {listsOf(state).map((l) => <Problems key={l.title} {...l} />)}
     </form>
   )
 }

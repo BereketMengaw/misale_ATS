@@ -1,5 +1,5 @@
 import { requireOperator } from '@/lib/auth/operator'
-import Link from 'next/link'
+import Link from '@/components/link'
 import { loadToday, type Decision, type Sendable } from '@/lib/dashboard/today'
 import { addisToday } from '@/lib/plan/week'
 import { smsCost } from '@/lib/messaging/sms'
@@ -9,14 +9,17 @@ import { readablePhone } from '@/components/phone'
 import { dayLabel } from '@/components/day'
 import { Icon, type IconName } from '@/components/icon'
 import { EndPlacementForm, ReplacementButton } from '@/components/jobs/ending'
+import { FailedPostActions } from '@/components/jobs/failed-post'
+import { HireButton } from '@/components/jobs/hire-button'
+import { QueueInvoiceButton } from '@/components/money/queue-invoice'
 import { GenerateForm } from '@/components/money/invoice-forms'
 import { SendCard } from '@/components/send-card'
 import { Button } from '@/components/ui/button'
 import { ActionForm, Badge, Card, ErrorNote, LinkButton, PageHeader, PageShell, Row, Rows } from '@/components/ui'
 import type { Variant } from '@/components/ui/styles'
 import { markSent, markQuitNoticeHandled } from './actions'
-import { hire, presentTop } from './jobs/actions'
-import { askPrepayment, queueMessage } from './money/actions'
+import { presentTop } from './jobs/actions'
+import { requestPrepayment } from './money/actions'
 import { toggleTask } from './plan/actions'
 
 export const dynamic = 'force-dynamic'
@@ -41,7 +44,7 @@ type GroupKey = (typeof GROUPS)[number]['key']
 const GROUP_OF: Record<Decision['kind'], GroupKey> = {
   quit: 'urgent',
   'call-back': 'calls', 'new-lead': 'calls',
-  hire: 'hiring', present: 'hiring', blocked: 'hiring', publish: 'hiring',
+  hire: 'hiring', present: 'hiring', blocked: 'hiring', publish: 'hiring', 'post-failed': 'hiring',
   'nobody-said-yes': 'hiring', 'no-applicants': 'hiring', 'expired-job': 'hiring', 'draft-job': 'hiring',
   chase: 'money', prepay: 'money', 'pay-worker': 'money',
   'invoices-not-made': 'money', 'payouts-due': 'money', 'unmatched-payments': 'money',
@@ -217,6 +220,7 @@ function Extra({ decision: d, dark = false }: { decision: Decision; dark?: boole
   if (d.kind === 'present' || (d.kind === 'nobody-said-yes' && d.size > 0)) {
     return <p className={box}><span className={strong}>They will be told:</span> {d.terms}</p>
   }
+  if (d.kind === 'post-failed') return <p className={box}>{d.reason}</p>
   if (d.kind === 'quit') {
     return (
       <>
@@ -350,11 +354,7 @@ function DecisionAction({ decision, next = false }: { decision: Decision; next?:
       return <QuitActions decision={decision} next={next} />
     case 'hire':
       return (
-        <ActionForm action={hire} fields={{ id: decision.jobId, applicationId: decision.applicationId }}>
-          <Button variant={look('success')} size={size} pendingLabel="Hiring…">
-            Hire {decision.firstName}
-          </Button>
-        </ActionForm>
+        <HireButton applicationId={decision.applicationId} variant={look('success')} size={size} />
       )
     case 'nobody-said-yes':
       if (decision.size === 0) {
@@ -363,7 +363,7 @@ function DecisionAction({ decision, next = false }: { decision: Decision; next?:
     // falls through
     case 'present':
       return (
-        <ActionForm action={presentTop} fields={{ id: decision.jobId, size: decision.size }}>
+        <ActionForm action={presentTop} fields={{ id: decision.jobId, size: decision.size }} keep askAgainJob={decision.jobId}>
           <Button
             variant={look('primary')}
             size={size}
@@ -389,6 +389,8 @@ function DecisionAction({ decision, next = false }: { decision: Decision; next?:
           Publish
         </LinkButton>
       )
+    case 'post-failed':
+      return <FailedPostActions {...decision} variant={look('primary')} size={size} keep />
     // These open the place the work is done. Nothing happens on the tap itself.
     case 'draft-job':
       return <LinkButton href={`/dashboard/jobs/${decision.jobId}#post`} variant={look('primary')} size={size}>Read and approve</LinkButton>
@@ -406,24 +408,16 @@ function DecisionAction({ decision, next = false }: { decision: Decision; next?:
       return <LinkButton href="/dashboard/money?tab=unmatched" variant={look('secondary')} size={size}>Match them</LinkButton>
     case 'chase':
       return (
-        <form action={queueMessage}>
-          <input type="hidden" name="invoiceId" value={decision.invoiceId} />
-          <input type="hidden" name="chase" value={decision.late ? '1' : '0'} />
-          <Button variant={look('secondary')} size={size} pendingLabel="Queueing…">
-            {decision.late ? 'Queue chase' : 'Queue invoice'}
-          </Button>
-        </form>
+        <QueueInvoiceButton invoiceId={decision.invoiceId} chase={decision.late} variant={look('secondary')} size={size} />
       )
     case 'prepay':
       // Sent over Telegram, not queued as an SMS: the tutor is on the bot.
       return (
-        <form action={askPrepayment}>
-          <input type="hidden" name="prepaymentId" value={decision.prepaymentId} />
-          <input type="hidden" name="chase" value={decision.late ? '1' : '0'} />
+        <ActionForm action={requestPrepayment} fields={{ prepaymentId: decision.prepaymentId, chase: decision.late ? 1 : 0 }} keep>
           <Button variant={look('secondary')} size={size} pendingLabel="Sending…">
             {decision.late ? 'Chase it' : 'Ask for it'}
           </Button>
-        </form>
+        </ActionForm>
       )
   }
 }

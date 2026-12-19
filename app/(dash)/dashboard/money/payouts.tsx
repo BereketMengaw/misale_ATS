@@ -1,14 +1,16 @@
 import { formatEtb } from '@/lib/money/commission'
 import { destinationLabel, isPayable, type PayoutProvider } from '@/lib/candidates/payout-details'
 import { reconciles, total, type Payout } from '@/lib/money/payout'
-import { Badge, EmptyState, Table, Td, Th, Thead, Tr } from '@/components/ui'
+import Link from '@/components/link'
+import { ActionForm, Badge, EmptyState, Table, Td, Th, Thead, Tr } from '@/components/ui'
 import { Button } from '@/components/ui/button'
 import { inputClass } from '@/components/ui/styles'
-import { payTutor } from './actions'
+import { settlePayout } from './actions'
 
 export type PayoutRow = {
   id: number
   invoice_id: number
+  candidate_id: number
   gross_cents: number | string
   commission_cents: number | string
   net_cents: number | string
@@ -56,6 +58,7 @@ export function Payouts({ rows }: { rows: PayoutRow[] }) {
             const tutor = p.candidates as {
               full_name: string | null
               phone: string | null
+              chat_id: number | null
               payout_provider: string | null
               payout_account: string | null
               payout_name: string | null
@@ -91,9 +94,8 @@ export function Payouts({ rows }: { rows: PayoutRow[] }) {
                       <span className="block text-neutral-500">{destination.name}</span>
                     </span>
                   ) : (
-                    <span className="text-amber-700">
-                      no account
-                      <span className="block text-neutral-500">the bot asks at hire</span>
+                    <span className="block max-w-xs text-amber-800">
+                      <span className="font-semibold">Ask for the account.</span> They can tap Payment details in the bot, or tell you and you save it on their page.
                     </span>
                   )}
                 </Td>
@@ -107,20 +109,24 @@ export function Payouts({ rows }: { rows: PayoutRow[] }) {
                   {p.status === 'paid' ? (
                     <Badge tone="green">paid{p.txn_ref && ` · ${p.txn_ref}`}</Badge>
                   ) : !payable ? (
-                    <span className="text-xs text-amber-700">nowhere to send it</span>
+                    <Link href={`/dashboard/people/${p.candidate_id}`} className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4">
+                      Open {tutor?.full_name?.split(' ')[0] ?? 'the tutor'}&rsquo;s page
+                    </Link>
                   ) : (
-                    <form action={payTutor} className="flex items-center gap-2 pt-1 lg:justify-end lg:pt-0">
-                      <input type="hidden" name="payoutId" value={p.id} />
+                    <ActionForm action={settlePayout} fields={{ payoutId: p.id }} keep about={`${formatEtb(Number(p.net_cents))} ETB`} className="flex items-center gap-2 pt-1 lg:justify-end lg:pt-0">
                       <input
                         name="txnRef"
                         aria-label="Transfer reference"
                         placeholder="Transfer no."
                         className={`${inputClass} lg:!w-28`}
                       />
-                      <Button variant="primary" size="sm" pendingLabel="Saving…" className="shrink-0 whitespace-nowrap">
+                      <Button
+                        variant="primary" size="sm" pendingLabel="Saving…" className="shrink-0 whitespace-nowrap"
+                        confirm={`Did you send ${formatEtb(Number(p.net_cents))} ETB to ${tutor?.full_name ?? 'this tutor'}, ${destinationLabel(destination.provider, destination.bank)} ${destination.account}?\n\n${tutor?.chat_id ? `${tutor.full_name ?? 'The tutor'} is told on Telegram now that the money was sent. This cannot be unsent.` : 'They are not on Telegram, so tell them yourself.'}`}
+                      >
                         Mark paid
                       </Button>
-                    </form>
+                    </ActionForm>
                   )}
                 </Td>
               </Tr>

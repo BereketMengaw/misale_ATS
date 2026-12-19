@@ -1,5 +1,5 @@
 import { buttonClass, type Size, type Variant } from './styles'
-import Link from 'next/link'
+import Link from '@/components/link'
 import { Icon } from '@/components/icon'
 
 /** The white panel every section of the dashboard sits in. */

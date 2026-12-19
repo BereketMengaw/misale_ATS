@@ -44,7 +44,7 @@ afterAll(async () => {
   await sql.end()
 })
 beforeEach(() => {
-  Object.assign(world, { session: operator.client, calls: [], delay: 0, slowWrites: null, broken: null })
+  Object.assign(world, { session: operator.client, calls: [], answer: null, stranger: false, delay: 0, slowWrites: null, broken: null })
 })
 
 let update = 1
@@ -290,7 +290,7 @@ describe('7. website requests', () => {
   it('one sender with invented numbers stops, and real parents still get through', async () => {
     const statuses: number[] = []
     for (let i = 0; i < 40; i++) statuses.push(await send('203.0.113.7'))
-    expect(statuses.filter((s) => s === 200)).toHaveLength(10)
+    expect(statuses.filter((s) => s === 200)).toHaveLength(30)
     expect(await send('198.51.100.9')).toBe(200)
     expect(await send('2001:db8:1:2::1')).toBe(200)
   })

@@ -1,8 +1,10 @@
-import Link from 'next/link'
+import Link from '@/components/link'
 import type { Applicant } from '@/lib/scoring/board'
 import { applicationLabel, offerTerms } from '@/lib/ui/labels'
-import { hire, presentTop } from '../actions'
+import { askAgain, presentTop } from '../actions'
 import { ActionForm, Badge, Meter } from '@/components/ui'
+import { HireButton } from '@/components/jobs/hire-button'
+import { AskAgainButton } from '@/components/results'
 import { Button } from '@/components/ui/button'
 
 /**
@@ -26,7 +28,8 @@ export function Applicants({
   commissionPercent: number
 }) {
   const terms = offerTerms(rateAmount, ratePeriod, commissionPercent)
-  const untouched = applicants.filter((a) => !a.rank.excluded && a.status === 'applied')
+  const untouched = applicants.filter((a) => !a.rank.excluded && a.status === 'applied' && !a.notReached)
+  const missed = applicants.filter((a) => !a.rank.excluded && a.notReached)
   const inPlay = applicants.filter((a) =>
     ['shortlisted', 'commission_agreed', 'hired'].includes(a.status),
   )
@@ -46,10 +49,18 @@ export function Applicants({
               {[accepted.area, accepted.phone].filter(Boolean).join(' · ')}
             </p>
           </div>
-          <ActionForm action={hire} fields={{ id: jobId, applicationId: accepted.applicationId }}>
-            <Button variant="next" pendingLabel="Hiring…">
-              Hire {accepted.name.split(' ')[0]}
-            </Button>
+          <HireButton applicationId={accepted.applicationId} variant="next" />
+        </div>
+      )}
+
+      {jobOpen && missed.length > 0 && (
+        <div className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3">
+          <p className="text-sm text-amber-900">
+            <span className="font-semibold">Telegram could not reach {missed.map((m) => m.name).join(', ')}.</span>{' '}
+            They have not been asked.
+          </p>
+          <ActionForm action={askAgain} fields={{ id: jobId }} keep askAgainJob={jobId}>
+            <AskAgainButton names={missed.map((m) => m.name)} />
           </ActionForm>
         </div>
       )}
@@ -65,7 +76,7 @@ export function Applicants({
               <span className="font-semibold text-neutral-700">They will be told:</span> {terms.sentence}
             </p>
           </div>
-          <ActionForm action={presentTop} fields={{ id: jobId, size: presentedAny ? 5 : 3 }}>
+          <ActionForm action={presentTop} fields={{ id: jobId, size: presentedAny ? 5 : 3 }} keep askAgainJob={jobId}>
             <Button
               variant="primary"
               size="sm"
@@ -107,7 +118,7 @@ export function Applicants({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">
-                  <Badge tone={stage.tone}>{stage.label}</Badge>
+                  {a.notReached ? <Badge tone="amber">Not reached</Badge> : <Badge tone={stage.tone}>{stage.label}</Badge>}
                   {a.rank.excluded ? (
                     <Badge tone="neutral">{a.rank.excludedReason}</Badge>
                   ) : (

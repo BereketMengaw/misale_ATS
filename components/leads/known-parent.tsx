@@ -1,4 +1,4 @@
-import Link from 'next/link'
+import Link from '@/components/link'
 import type { KnownParent } from '@/lib/leads/types'
 
 /** So a second child's call does not sound like a stranger's. */

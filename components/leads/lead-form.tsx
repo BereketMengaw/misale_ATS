@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import { createLead, lookUpParent, updateLead } from '@/app/(dash)/dashboard/leads/actions'
+import type { CreatedState } from '@/lib/action-state'
 import { FormMessage, useKeptForm } from '@/components/ui/form'
 import { Button } from '@/components/ui/button'
 import { Field, TextInput } from '@/components/ui/field'
@@ -21,7 +22,7 @@ export type CampaignChoice = { id: number; name: string; active: boolean }
 export function LeadForm({ schools, campaigns, lead }: {
   schools: SchoolChoice[]; campaigns: CampaignChoice[]; lead?: Lead
 }) {
-  const { state, form } = useKeptForm(lead ? updateLead : createLead, {})
+  const { state, form } = useKeptForm<CreatedState>(lead ? updateLead : createLead, {})
   const [source, setSource] = useState<LeadSource>(lead?.source ?? 'flyer')
   const [phone, setPhone] = useState(lead?.phone ?? '')
   const [known, setKnown] = useState<KnownParent | null>(null)
@@ -43,12 +44,10 @@ export function LeadForm({ schools, campaigns, lead }: {
     return () => { current = false; clearTimeout(timer) }
   }, [digits, lead])
 
-  // The action does not say which lead it made, so the next page finds it by phone.
+  // On to the lead it made, where the next step is.
   useEffect(() => {
-    if (!lead && state.ok) router.replace(`/dashboard/leads/new?saved=${encodeURIComponent(phone)}`)
-    // Only when an answer comes back, not on every key in the phone box.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state])
+    if (!lead && state.id) router.replace(`/dashboard/leads/${state.id}?saved=1`)
+  }, [lead, state, router])
 
   // A flyer lead with no campaign counts for no campaign, so start from the one running.
   const startCampaign = lead ? lead.campaignId : campaigns.find((c) => c.active)?.id

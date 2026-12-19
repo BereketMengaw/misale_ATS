@@ -1,5 +1,5 @@
 import { requireOperator } from '@/lib/auth/operator'
-import Link from 'next/link'
+import Link from '@/components/link'
 import { PageHeader, PageShell } from '@/components/ui'
 import { JobForm } from './job-form'
 

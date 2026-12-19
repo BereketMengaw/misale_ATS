@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import type { ActionState } from '@/components/ui/action-form'
+import { notReachedSentence, type CreatedState, type ReachState } from '@/lib/action-state'
 import { currentOperator, NOT_OPERATOR } from '@/lib/auth/operator'
 import { normalizePhone, phoneProblem } from '@/lib/candidates/phone'
 import { day, firstProblem, flag, id, optionalId, present, text } from '@/lib/forms'
@@ -42,23 +43,24 @@ const campaignSchema = z
     path: ['endsOn'], message: 'This is before the start',
   })
 
-export async function createCampaign(_prev: ActionState, formData: FormData): Promise<ActionState> {
+/** `id` in the result is the new campaign. */
+export async function createCampaign(_prev: ActionState, formData: FormData): Promise<CreatedState> {
   if (!(await currentOperator())) return NOT_OPERATOR
   const parsed = campaignSchema.safeParse(normalizeFormData(formData))
   if (!parsed.success) return { error: firstProblem(parsed.error) }
   const v = parsed.data
 
-  const { error } = await supabaseAdmin().from('campaigns').insert({
+  const { data, error } = await supabaseAdmin().from('campaigns').insert({
     name: v.name,
     starts_on: v.startsOn,
     ends_on: v.endsOn ?? null,
     flyers_per_school: v.flyersPerSchool ?? 100,
     pay_per_school_cents: toCents(Number(v.payPerSchool)),
-  })
+  }).select('id').single()
   if (error) return { error: error.message }
 
   refresh()
-  return { ok: `${v.name} created.` }
+  return { ok: `${v.name} created.`, id: data.id }
 }
 
 /** Stops new work. Photos already on their way can still come in and be paid. */
@@ -131,21 +133,29 @@ export async function assignSchools(_prev: ActionState, formData: FormData): Pro
   }
 }
 
-export async function sendWork(_prev: ActionState, formData: FormData): Promise<ActionState> {
+export async function sendWork(_prev: ActionState, formData: FormData): Promise<ReachState> {
   if (!(await currentOperator())) return NOT_OPERATOR
   const parsed = z.object({ campaignId: id, workerId: id }).safeParse(normalizeFormData(formData))
   if (!parsed.success) return { error: firstProblem(parsed.error) }
 
   const { sendPlannedWork } = await import('@/lib/marketing/send')
-  const { sent, failed, error } = await sendPlannedWork(parsed.data.campaignId, parsed.data.workerId)
+  const { sent, failed, error, workerName = 'The worker', reason } =
+    await sendPlannedWork(parsed.data.campaignId, parsed.data.workerId)
 
   refresh()
   if (error) return { error }
+  if (reason) {
+    const notReached = [{ name: workerName, reason }]
+    return {
+      error: `${sent > 0 ? `${plural(sent, 'school')} sent, then it stopped. ` : ''}${notReachedSentence(notReached)} ${plural(failed, 'school')} not sent. Tap Send work again later.`,
+      reached: sent > 0 ? [workerName] : [], notReached,
+    }
+  }
   if (failed > 0) {
     return { error: `${sent} sent, ${failed} failed. Tap Send work again to send the ${failed} left.` }
   }
   if (sent === 0) return { error: 'Nothing left to send.' }
-  return { ok: `${plural(sent, 'school')} sent.` }
+  return { ok: `${plural(sent, 'school')} sent to ${workerName}.`, reached: [workerName], notReached: [] }
 }
 
 export async function cancelAssignment(_prev: ActionState, formData: FormData): Promise<ActionState> {
@@ -234,27 +244,64 @@ export async function markWorkerPaid(_prev: ActionState, formData: FormData): Pr
   return { ok: `${formatEtb(result.cents)} ETB marked paid for ${plural(result.schools, 'school')}.` }
 }
 
+/** A blank number is allowed. `undefined` means it was not on the form. */
+function workerPhone(typed: string | null | undefined): { e164: string | null | undefined } | { error: string } {
+  if (!typed) return { e164: typed === undefined ? undefined : null }
+  const checked = normalizePhone(typed)
+  return checked.ok ? { e164: checked.e164 } : { error: phoneProblem(checked.reason) }
+}
+
 export async function addWorker(_prev: ActionState, formData: FormData): Promise<ActionState> {
   if (!(await currentOperator())) return NOT_OPERATOR
   const parsed = z.object({ fullName: name, phone: text(30) }).safeParse(normalizeFormData(formData))
   if (!parsed.success) return { error: firstProblem(parsed.error) }
 
-  let phone: string | null = null
-  if (parsed.data.phone) {
-    const checked = normalizePhone(parsed.data.phone)
-    if (!checked.ok) return { error: phoneProblem(checked.reason) }
-    phone = checked.e164
-  }
+  const phone = workerPhone(parsed.data.phone)
+  if ('error' in phone) return phone
 
   const { error } = await supabaseAdmin().from('flyer_workers').insert({
     full_name: parsed.data.fullName,
-    phone,
+    phone: phone.e164 ?? null,
     invite_token: randomBytes(24).toString('hex'),
   })
   if (error) return { error: error.message }
 
   refresh()
   return { ok: `${parsed.data.fullName} added. Share the link so they can open the bot.` }
+}
+
+/**
+ * Correct a worker, or stop giving them work. Fields: `workerId`, `fullName`,
+ * `phone`, `active`; only the ones on the form change. Somebody inactive cannot
+ * be assigned or sent schools, and can still send photos and be paid.
+ */
+export async function updateWorker(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  if (!(await currentOperator())) return NOT_OPERATOR
+  const parsed = z
+    .object({ workerId: id, fullName: name.optional(), phone: text(30), active: flag.optional() })
+    .safeParse(normalizeFormData(formData))
+  if (!parsed.success) return { error: firstProblem(parsed.error) }
+  const v = parsed.data
+  const phone = workerPhone(v.phone)
+  if ('error' in phone) return phone
+
+  const row = present({ full_name: v.fullName, phone: phone.e164, active: v.active })
+  if (Object.keys(row).length === 0) return { error: 'Nothing to change.' }
+
+  const db = supabaseAdmin()
+  const { data, error } = await db
+    .from('flyer_workers').update(row).eq('id', v.workerId).select('full_name').maybeSingle()
+  if (error) return { error: error.message }
+  if (!data) return { error: 'That worker was not found.' }
+  refresh()
+  if (v.active !== false) return { ok: `${data.full_name} saved.` }
+
+  const { count } = await db
+    .from('flyer_assignments').select('id', { count: 'exact', head: true })
+    .eq('worker_id', v.workerId).eq('status', 'planned')
+  return {
+    ok: `${data.full_name} gets no new work.${count ? ` ${plural(count, 'school')} not sent yet: cancel them and give them to somebody else.` : ''}`,
+  }
 }
 
 const coordinate = (limit: number) => z.coerce.number().min(-limit).max(limit).nullable().optional()

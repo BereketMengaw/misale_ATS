@@ -1,4 +1,5 @@
 import { requireOperator } from '@/lib/auth/operator'
+import { botUsername } from '@/lib/bot/bot'
 import { flyerConnectLink } from '@/lib/messaging/connect'
 import { workerPay } from '@/lib/money/flyers'
 import { supabaseAdmin } from '@/lib/supabase/admin'
@@ -257,14 +258,4 @@ export async function listWorkers(): Promise<Worker[]> {
       username && w.active && w.telegram_id === null ? flyerConnectLink(username, w.invite_token) : null,
     pay: workerPay(pay.filter((r) => r.worker_id === w.id).map(toCost)),
   }))
-}
-
-async function botUsername(): Promise<string | null> {
-  try {
-    const { getBot } = await import('@/lib/bot/bot')
-    return (await getBot()).botInfo.username
-  } catch (err) {
-    console.error('could not read the bot name', err instanceof Error ? err.message : err)
-    return null
-  }
 }

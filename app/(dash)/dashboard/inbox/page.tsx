@@ -1,5 +1,5 @@
 import { requireOperator } from '@/lib/auth/operator'
-import Link from 'next/link'
+import Link from '@/components/link'
 import { listThreads, PAGE } from '@/lib/conversations/service'
 import { ago } from '@/lib/conversations/transcript'
 import { Badge, Card, EmptyState, ErrorNote, LinkRow, PageHeader, PageShell, Rows, Tabs } from '@/components/ui'

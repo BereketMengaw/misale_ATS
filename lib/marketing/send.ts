@@ -1,11 +1,11 @@
-import { GrammyError, type InlineKeyboard } from 'grammy'
+import type { InlineKeyboard } from 'grammy'
 import { copy } from '@/lib/bot/copy'
-import { getBot } from '@/lib/bot/bot'
 import { flyerDoneKeyboard } from '@/lib/bot/keyboards'
 import { logMessage } from '@/lib/bot/log'
 import { formatDateEn } from '@/lib/messaging/dates'
 import { formatEtb } from '@/lib/money/commission'
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { send, type Sent } from '@/lib/telegram/send'
 import { mapUrl } from './maps'
 import { rejectReasonLabel, type RejectReason } from './options'
 
@@ -14,24 +14,23 @@ import { rejectReasonLabel, type RejectReason } from './options'
  * tap: nothing here may be put on a schedule.
  */
 
-async function tell(telegramId: number, text: string, keyboard?: InlineKeyboard): Promise<boolean> {
-  try {
-    const bot = await getBot()
-    await bot.api.sendMessage(telegramId, text, {
-      link_preview_options: { is_disabled: true },
-      ...(keyboard ? { reply_markup: keyboard } : {}),
-    })
-  } catch (err) {
-    console.error('flyer message failed', err instanceof GrammyError ? err.description : err)
-    return false
-  }
-  await logMessage({
-    direction: 'out', telegramId, chatId: telegramId, kind: 'flyer', payload: { text },
+async function tell(telegramId: number, text: string, keyboard?: InlineKeyboard): Promise<Sent> {
+  const result = await send(telegramId, text, {
+    link_preview_options: { is_disabled: true },
+    ...(keyboard ? { reply_markup: keyboard } : {}),
   })
-  return true
+  if (result.ok) {
+    await logMessage({
+      direction: 'out', telegramId, chatId: telegramId, kind: 'flyer', payload: { text },
+    })
+  }
+  return result
 }
 
-export type SendResult = { sent: number; failed: number; error?: string }
+/** `reason` is why the worker could not be reached. The schools stay to be sent. */
+export type SendResult = {
+  sent: number; failed: number; workerName?: string; reason?: string; error?: string
+}
 
 /**
  * Send a worker their planned schools, one message each.
@@ -84,7 +83,7 @@ export async function sendPlannedWork(campaignId: number, workerId: number): Pro
     const school = a.schools as unknown as {
       name: string; area: string | null; sub_city: string | null; lat: number | null; lng: number | null
     }
-    const ok = await tell(
+    const result = await tell(
       Number(worker.telegram_id),
       copy.flyer.work({
         school: school.name,
@@ -96,21 +95,22 @@ export async function sendPlannedWork(campaignId: number, workerId: number): Pro
       }),
       flyerDoneKeyboard(a.id),
     )
-    if (ok) {
+    if (result.ok) {
       sent += 1
       continue
     }
 
-    failed += 1
     const { error: releaseError } = await db
       .from('flyer_assignments')
       .update({ status: 'planned', sent_at: null })
       .eq('id', a.id)
       .eq('status', 'sent')
     if (releaseError) console.error(`assignment ${a.id} is marked sent but was not`, releaseError.message)
+    // The next one would fail the same way, and each can take ten seconds.
+    return { sent, failed: planned.length - sent, workerName: worker.full_name, reason: result.reason }
   }
 
-  return { sent, failed }
+  return { sent, failed, workerName: worker.full_name }
 }
 
 export type ReviewResult =
@@ -149,7 +149,7 @@ export async function reviewPhoto(
         ? copy.flyer.approved(school, formatEtb(Number(data.pay_cents)))
         : copy.flyer.rejected(school, rejectReasonLabel(reason) ?? ''),
       verdict === 'approve' ? undefined : flyerDoneKeyboard(data.id),
-    ))
+    )).ok
 
   return { ok: true, told, workerName: worker.full_name }
 }

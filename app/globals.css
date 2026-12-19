@@ -51,6 +51,21 @@
     outline-offset: 2px;
   }
 
+  /* The bar across the top while a tapped link opens. Waits a moment, so a fast page never flashes it. */
+  .link-opening {
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 60;
+    height: 4px;
+    background: theme('colors.accent.500');
+    transform-origin: left;
+    animation: link-opening 8s cubic-bezier(0.1, 0.7, 0.2, 1) 120ms both;
+  }
+  @keyframes link-opening {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(0.95); }
+  }
+
   /* Sits above the phone's bottom bar, and at the foot of the page on a laptop. */
   .sticky-bar {
     position: sticky;

@@ -5,15 +5,15 @@ import { useEffect } from 'react'
 import { createCampaign } from '@/app/(dash)/dashboard/marketing/actions'
 import { Button } from '@/components/ui/button'
 import { Field, TextInput } from '@/components/ui/field'
+import type { CreatedState } from '@/lib/action-state'
 import { FormMessage, useKeptForm } from '@/components/ui/form'
 
 export function CampaignForm({ today, suggestion }: { today: string; suggestion: string }) {
-  const { state, form } = useKeptForm(createCampaign, {})
+  const { state, form } = useKeptForm<CreatedState>(createCampaign, {})
   const router = useRouter()
 
-  // The action does not say which campaign it made; the page finds the newest.
   useEffect(() => {
-    if (state.ok) router.replace('/dashboard/marketing/new?made=1')
+    if (state.id) router.replace(`/dashboard/marketing/${state.id}/pick`)
   }, [state, router])
 
   return (

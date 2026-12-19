@@ -1,4 +1,4 @@
-import Link from 'next/link'
+import Link from '@/components/link'
 import { formatEtb, split } from '@/lib/money/commission'
 import { placementLabel } from '@/lib/ui/labels'
 import type { Schedule } from '@/lib/placements/schedule'

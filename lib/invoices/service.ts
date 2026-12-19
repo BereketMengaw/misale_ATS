@@ -10,6 +10,7 @@ import { formatDateAm } from '@/lib/messaging/dates'
 import { addisToday } from '@/lib/plan/week'
 import type { Schedule } from '@/lib/placements/schedule'
 import { allRows } from '@/lib/supabase/rows'
+import type { ContactRelease } from '@/lib/payouts/service'
 
 async function billingSettings(): Promise<{ dueInDays: number }> {
   const { data } = await supabaseAdmin()
@@ -190,7 +191,11 @@ export async function generateMonth(period: string): Promise<GenerateResult> {
   return { created, skipped, flagged }
 }
 
-export type QueueResult = { ok: true; via: 'telegram' | 'queue' | 'already' } | { ok: false; reason: string }
+export type QueueResult =
+  | { ok: true; via: 'telegram' | 'queue' }
+  /** `waiting`: it is in To send. Otherwise another tap sent it, or is sending it. */
+  | { ok: true; via: 'already'; waiting: boolean }
+  | { ok: false; reason: string }
 
 /** How soon a second identical request is taken for a double tap. */
 const RESEND_AFTER_MS = 60_000
@@ -221,7 +226,7 @@ export async function queueInvoiceMessage(invoiceId: number, chase = false): Pro
     .from('outbox').select('id')
     .eq('invoice_id', inv.id).eq('purpose', purpose).eq('status', 'pending').limit(1)
     .throwOnError()
-  if (waiting?.length) return { ok: true, via: 'already' }
+  if (waiting?.length) return { ok: true, via: 'already', waiting: true }
 
   const now = new Date()
   const before = (ms: number) => new Date(now.getTime() - ms).toISOString()
@@ -233,7 +238,7 @@ export async function queueInvoiceMessage(invoiceId: number, chase = false): Pro
         .or(`status.eq.draft,and(status.eq.sent,sent_at.is.null),and(status.eq.sent,sent_at.lt.${before(RESEND_AFTER_MS)})`)
   const { data: claimed, error } = await claim.select('id')
   if (error) return { ok: false, reason: error.message }
-  if (!claimed?.length) return { ok: true, via: 'already' }
+  if (!claimed?.length) return { ok: true, via: 'already', waiting: false }
 
   const giveBack = () =>
     chase
@@ -324,6 +329,13 @@ export async function queueAllDrafts(period: string | null): Promise<QueueAllRes
 
 /** Safe to repeat. True when this call is the one that marked it. */
 export async function markInvoicePaid(invoiceId: number, by: 'operator' | 'sms'): Promise<boolean> {
+  return (await payInvoice(invoiceId, by)).marked
+}
+
+/** The same, with what happened to the two families' contacts. */
+export async function payInvoice(
+  invoiceId: number, by: 'operator' | 'sms',
+): Promise<{ marked: boolean; release: ContactRelease }> {
   const { data } = await supabaseAdmin()
     .from('invoices')
     .update({ status: 'paid', paid_at: new Date().toISOString(), paid_by: by })
@@ -336,8 +348,7 @@ export async function markInvoicePaid(invoiceId: number, by: 'operator' | 'sms')
   // Asked for even when it was paid already, so a payout that failed the first
   // time is made now. Imported here to keep the module cycle out of it.
   const { createPayoutForInvoice } = await import('@/lib/payouts/service')
-  await createPayoutForInvoice(invoiceId)
-  return data.length > 0
+  return { release: await createPayoutForInvoice(invoiceId), marked: data.length > 0 }
 }
 
 export async function markOutboxSent(outboxId: number): Promise<void> {
