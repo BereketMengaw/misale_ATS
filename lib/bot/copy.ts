@@ -297,10 +297,11 @@ export const copy = {
     experience: 'How long have you been tutoring?',
     rate: 'What do you expect to be paid?',
 
-    cv: 'Last step — send your CV as a file or a photo. It helps a lot, but you can skip it.',
+    cv: 'Nearly done — send your CV as a file or a photo. It helps a lot, but you can skip it.',
     cvTooBig: 'That file is over 10 MB. Send a smaller one, or skip this step.',
     cvBadType: 'Send a PDF, a Word document, or a photo of your CV.',
     cvSaved: 'Got your CV.',
+    cvFailed: 'Your CV did not save. Carry on, and send it here again once you are registered.',
 
     documents:
       'And your educational documents — your degree, your grade 12 certificate, a transcript. Send them one at a time, as many as you have, then tap Done. Photos are fine.',

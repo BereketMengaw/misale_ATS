@@ -21,14 +21,21 @@ export const REGISTER_STEPS = [
 
 export type RegisterStep = (typeof REGISTER_STEPS)[number]
 
-export function nextStep(step: RegisterStep): RegisterStep | null {
-  const i = REGISTER_STEPS.indexOf(step)
-  return i >= 0 && i < REGISTER_STEPS.length - 1 ? REGISTER_STEPS[i + 1] : null
+/** The steps this person is asked: all of them, less what their job already answers. */
+export function stepsWithout(skip: readonly RegisterStep[] = []): RegisterStep[] {
+  return REGISTER_STEPS.filter((s) => !skip.includes(s))
 }
 
-export function prevStep(step: RegisterStep): RegisterStep | null {
-  const i = REGISTER_STEPS.indexOf(step)
-  return i > 0 ? REGISTER_STEPS[i - 1] : null
+export function nextStep(step: RegisterStep, skip: readonly RegisterStep[] = []): RegisterStep | null {
+  const steps = stepsWithout(skip)
+  const i = steps.indexOf(step)
+  return i >= 0 && i < steps.length - 1 ? steps[i + 1] : null
+}
+
+export function prevStep(step: RegisterStep, skip: readonly RegisterStep[] = []): RegisterStep | null {
+  const steps = stepsWithout(skip)
+  const i = steps.indexOf(step)
+  return i > 0 ? steps[i - 1] : null
 }
 
 /**
@@ -78,15 +85,15 @@ export const STEP_LABEL: Record<RegisterStep, string> = {
   documents: 'Documents',
 }
 
-export function stepNumber(step: RegisterStep): number {
-  return REGISTER_STEPS.indexOf(step) + 1
+export function stepNumber(step: RegisterStep, skip: readonly RegisterStep[] = []): number {
+  return stepsWithout(skip).indexOf(step) + 1
 }
 
 export const TOTAL_STEPS = REGISTER_STEPS.length
 
 /** "Step 4 of 13" — an applicant who can see the end is likelier to reach it. */
-export function progress(step: RegisterStep): string {
-  return `Step ${stepNumber(step)} of ${TOTAL_STEPS}`
+export function progress(step: RegisterStep, skip: readonly RegisterStep[] = []): string {
+  return `Step ${stepNumber(step, skip)} of ${stepsWithout(skip).length}`
 }
 
 /**

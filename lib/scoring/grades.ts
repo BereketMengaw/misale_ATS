@@ -23,3 +23,29 @@ export function gradeBand(grade: string | null | undefined): Band | null {
   if (n >= 11 && n <= 12) return '11-12'
   return null
 }
+
+/**
+ * Every band a post covers: "Grade 1 and Grade 4" is one, "Grade 4 and 9" is
+ * two, and "Grade 3-9" is everything between. `gradeBand` answers for ranking,
+ * where a job has one band; this is for what a tutor says yes to by applying.
+ */
+export function gradeBands(grade: string | null | undefined): Band[] {
+  if (!grade) return []
+  const text = grade.toLowerCase()
+  const found = new Set<Band>()
+
+  if (/uni|degree|college|freshman/.test(text)) found.add('university')
+
+  const range = /(\d{1,2})\s*(?:-|–|—|to)\s*(?:grade\s*)?(\d{1,2})/g
+  for (const [, a, b] of text.matchAll(range)) {
+    for (let n = Number(a); n <= Number(b); n++) {
+      const band = gradeBand(String(n))
+      if (band) found.add(band)
+    }
+  }
+  for (const [n] of text.matchAll(/\d{1,2}/g)) {
+    const band = gradeBand(n)
+    if (band) found.add(band)
+  }
+  return BANDS.filter((b) => found.has(b))
+}

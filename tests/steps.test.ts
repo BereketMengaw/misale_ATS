@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   EDIT_LABEL, EDITABLE_STEPS, isEditable, nextStep, ownsStep, prevStep, progress,
-  REGISTER_STEPS, stepNumber, STEP_FIELD, STEP_LABEL, TOTAL_STEPS,
+  REGISTER_STEPS, stepNumber, STEP_FIELD, STEP_LABEL, stepsWithout, TOTAL_STEPS,
 } from '@/lib/bot/flows/steps'
+import { answeredByJob } from '@/lib/bot/flows/from-job'
+import { isUsable } from '@/lib/candidates/completeness'
+import { gradeBands } from '@/lib/scoring/grades'
 
 describe('wizard steps', () => {
   it('walks from the first step to the last without a gap', () => {
@@ -106,5 +109,56 @@ describe('what can be changed afterwards', () => {
     for (const junk of ['consent', 'payout', '', 'name; drop table']) {
       expect(isEditable(junk), junk).toBe(false)
     }
+  })
+})
+
+describe('applying for a job does not ask what the job already says', () => {
+  const job = { subject: 'mathematics', grade: 'Grade 4 and Grade 9', area: 'Bole' }
+
+  it('asks nine steps instead of fourteen, in the same order', () => {
+    const { skip } = answeredByJob(job)
+    expect(stepsWithout(skip)).toEqual([
+      'consent', 'name', 'phone', 'gender', 'area', 'education', 'experience', 'cv', 'documents',
+    ])
+    expect(progress('experience', skip)).toBe('Step 7 of 9')
+  })
+
+  it('goes forward and back over the gap', () => {
+    const { skip } = answeredByJob(job)
+    expect(nextStep('education', skip)).toBe('experience')
+    expect(prevStep('experience', skip)).toBe('education')
+    expect(nextStep('experience', skip)).toBe('cv')
+  })
+
+  it('puts the subject and every grade on the profile, and invents nothing else', () => {
+    expect(answeredByJob(job).draft).toEqual({ subjects: ['Mathematics'], grades: ['1-4', '9-10'] })
+  })
+
+  it('still asks for grades when the post does not name one it knows', () => {
+    const { skip, draft } = answeredByJob({ subject: 'All subjects', grade: 'KG' })
+    expect(skip).not.toContain('grades')
+    expect(draft.grades).toBeUndefined()
+  })
+
+  it('asks everything when no job was chosen', () => {
+    expect(answeredByJob(null)).toEqual({ skip: [], draft: {} })
+  })
+
+  it('leaves a profile complete enough to be offered other jobs', () => {
+    const { draft } = answeredByJob(job)
+    expect(isUsable({
+      ...draft, fullName: 'A B', phone: '+251911234567', area: 'Yeka', education: 'degree', experience: '1_2',
+    })).toBe(true)
+  })
+})
+
+describe('gradeBands', () => {
+  it('reads lists, ranges and university', () => {
+    expect(gradeBands('Grade 1 and Grade 4')).toEqual(['1-4'])
+    expect(gradeBands('Grade 3-9')).toEqual(['1-4', '5-8', '9-10'])
+    expect(gradeBands('Grade 5 to grade 9')).toEqual(['5-8', '9-10'])
+    expect(gradeBands('University')).toEqual(['university'])
+    expect(gradeBands('KG')).toEqual([])
+    expect(gradeBands(null)).toEqual([])
   })
 })

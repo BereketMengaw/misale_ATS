@@ -4,6 +4,7 @@ import { getSession, saveSession } from '../session'
 import { logMessage } from '../log'
 import { getJob } from '../jobs'
 import { nextStep, ownsStep, prevStep, progress, STEP_LABEL, type RegisterStep } from './steps'
+import { answeredByJob } from './from-job'
 import { editMenuKeyboard } from '../keyboards'
 import {
   DAYS, DEFAULT_AREAS, ALL_SUBJECTS, SUBJECT_CHOICES, EDUCATION, EXPERIENCE,
@@ -24,6 +25,8 @@ type Sess = {
   draft: Draft
   jobId?: number
   publicationId?: number | null
+  /** Steps the chosen job already answers. Never asked, and never counted. */
+  skip: RegisterStep[]
   /**
    * Changing one field on a profile that already exists, rather than filling a
    * new one in. Same questions, same validation, same buttons — the only
@@ -37,6 +40,7 @@ function sessionOf(data: Record<string, unknown>): Sess {
     draft: (data.draft as Draft) ?? {},
     jobId: data.jobId as number | undefined,
     publicationId: (data.publicationId as number | null | undefined) ?? null,
+    skip: Array.isArray(data.skip) ? (data.skip as RegisterStep[]) : [],
     editing: data.editing === true,
   }
 }
@@ -81,15 +85,15 @@ type Prompt = { text: string; inline?: InlineKeyboard; reply?: Keyboard }
  * Mid-registration that is the previous question. Mid-edit there is no previous
  * question — back means the list of things they can change.
  */
-function withBack(kb: InlineKeyboard, step: RegisterStep, editing = false): InlineKeyboard {
+function withBack(kb: InlineKeyboard, step: RegisterStep, editing = false, skip: RegisterStep[] = []): InlineKeyboard {
   if (editing) return kb.row().text(copy.buttons.back, 'reg:nav:editmenu')
-  return prevStep(step) ? kb.row().text(copy.buttons.back, 'reg:nav:back') : kb
+  return prevStep(step, skip) ? kb.row().text(copy.buttons.back, 'reg:nav:back') : kb
 }
 
-function promptFor(ctx: Context, step: RegisterStep, draft: Draft, editing = false): Prompt {
+function promptFor(ctx: Context, step: RegisterStep, draft: Draft, editing = false, skip: RegisterStep[] = []): Prompt {
   // "Step 4 of 14" is a promise about how much is left. Changing one field is
   // not step 4 of anything, and saying so would be a lie about the work ahead.
-  const head = editing ? '' : `${progress(step)}\n\n`
+  const head = editing ? '' : `${progress(step, skip)}\n\n`
 
   switch (step) {
     case 'consent':
@@ -180,21 +184,21 @@ function promptFor(ctx: Context, step: RegisterStep, draft: Draft, editing = fal
   }
 }
 
-/** Ask one step. Every prompt carries "Step n of 13" so the end is visible. */
-export async function askStep(ctx: Context, step: RegisterStep, draft: Draft, editing = false) {
-  const prompt = promptFor(ctx, step, draft, editing)
+/** Ask one step. Every prompt carries "Step n of m" so the end is visible. */
+export async function askStep(ctx: Context, step: RegisterStep, draft: Draft, editing = false, skip: RegisterStep[] = []) {
+  const prompt = promptFor(ctx, step, draft, editing, skip)
   return say(ctx, prompt.text, prompt.inline ?? prompt.reply)
 }
 
 /** Re-draw the tapped message instead of adding another one below it. */
-async function askStepInPlace(ctx: Context, step: RegisterStep, draft: Draft, editing = false) {
-  const prompt = promptFor(ctx, step, draft, editing)
+async function askStepInPlace(ctx: Context, step: RegisterStep, draft: Draft, skip: RegisterStep[]) {
+  const prompt = promptFor(ctx, step, draft, false, skip)
   // A reply keyboard cannot be edited into an existing message.
-  if (!prompt.inline) return askStep(ctx, step, draft, editing)
+  if (!prompt.inline) return askStep(ctx, step, draft, false, skip)
   try {
     await ctx.editMessageText(prompt.text, { reply_markup: prompt.inline })
   } catch {
-    await askStep(ctx, step, draft, editing)
+    await askStep(ctx, step, draft, false, skip)
   }
 }
 
@@ -241,11 +245,11 @@ async function advance(ctx: Context, step: RegisterStep, sess: Sess) {
 
   if (sess.editing) return saveEdit(ctx, step, sess)
 
-  const next = nextStep(step)
+  const next = nextStep(step, sess.skip)
   if (!next) return finish(ctx, sess)
 
   await saveSession(telegramId, chatId, { flow: 'register', step: next, data: { draft: sess.draft } })
-  await askStep(ctx, next, sess.draft)
+  await askStep(ctx, next, sess.draft, false, sess.skip)
 }
 
 /**
@@ -318,12 +322,16 @@ export async function beginRegistration(ctx: Context, jobId?: number, publicatio
   const telegramId = ctx.from!.id
   const chatId = ctx.chat!.id
 
+  const { skip, draft } = answeredByJob(jobId ? await getJob(jobId) : null)
+
+  // Every key is written, because saveSession merges: a job chosen last week, or
+  // an edit left half done, would otherwise still be in charge of this one.
   await saveSession(telegramId, chatId, {
     flow: 'register',
     step: 'consent',
-    data: { draft: {}, ...(jobId ? { jobId, publicationId: publicationId ?? null } : {}) },
+    data: { draft, skip, editing: false, jobId, publicationId: publicationId ?? null },
   })
-  await askStep(ctx, 'consent', {})
+  await askStep(ctx, 'consent', draft, false, skip)
 }
 
 // ---------------------------------------------------------------------------
@@ -351,10 +359,10 @@ export async function handleRegisterCallback(ctx: Context, field: string, value:
       return true
     }
 
-    const back = prevStep(step)
+    const back = prevStep(step, sess.skip)
     if (!back) return true
     await saveSession(ctx.from!.id, ctx.chat!.id, { flow: 'register', step: back, data: { draft } })
-    await askStepInPlace(ctx, back, draft)
+    await askStepInPlace(ctx, back, draft, sess.skip)
     return true
   }
 
@@ -639,13 +647,18 @@ export async function handleRegisterMessage(ctx: Context): Promise<boolean> {
         draft.cvMime = mime
         await saveSession(ctx.from!.id, ctx.chat!.id, { data: { draft } })
         await say(ctx, copy.reg.cvSaved)
+      } else {
+        await say(ctx, copy.reg.cvFailed)
       }
     } catch (err) {
       console.error('cv upload failed', err)
       // A failed CV must never cost someone their registration.
+      await say(ctx, copy.reg.cvFailed)
     }
 
-    await finish(ctx, sess)
+    // On to the documents, as skipping does. This used to finish here, so the
+    // people who sent a CV were the ones never asked for their documents.
+    await advance(ctx, 'cv', sess)
     return true
   }
 
