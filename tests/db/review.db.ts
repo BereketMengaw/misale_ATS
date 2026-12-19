@@ -263,6 +263,22 @@ describe('4. part months', () => {
 })
 
 describe('job posts', () => {
+  it('a call priced by the hour becomes an hourly job with its hours', async () => {
+    const call = {
+      phone: phone(), parentName: 'ZZR Parent', area: 'ZZR-TEST', grade: 'Grade 4', subject: 'All subjects',
+      daysPerWeek: 3, hoursPerDay: 2, budget: '400', budgetPeriod: 'per_hour',
+    }
+    expect((await leadActions.createLead({}, form({ ...call, budget: '4500' }))).error).toContain('Is it per month?')
+    const lead = await leadActions.createLead({}, form(call))
+    expect((await leadActions.leadToJob({}, form({ leadId: lead.id }))).error).toBeUndefined()
+    const job = await row(
+      'select j.rate_amount::float, j.rate_period, j.hours_per_session::float, j.body from job_posts j join leads l on l.job_post_id = j.id where l.id = $1',
+      [lead.id])
+    expect(job).toMatchObject({ rate_amount: 400, rate_period: 'per_hour', hours_per_session: 2 })
+    expect(job.body).toContain('3 days per week, 2 hours per day')
+    expect(job.body).toContain('Monthly total: about 7,680 ETB')
+  })
+
   it('carry the new answers and the number, and a replacement job keeps them', async () => {
     await createJob({}, form({
       subject: 'All subjects', grade: 'Grade 1 and Grade 4', area: 'ZZR-TEST', landmark: 'ZZR behind the office',

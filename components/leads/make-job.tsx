@@ -6,10 +6,10 @@ import { Button } from '@/components/ui/button'
 import { FormMessage, useKeptForm } from '@/components/ui/form'
 import type { ActionState } from '@/components/ui/action-form'
 import type { Lead } from '@/lib/leads/types'
-import { AreaField, BudgetField, DaysField, GradeField, ParentNameField, SubjectField } from './fact-fields'
+import { AreaField, BudgetField, DaysField, GradeField, HoursField, ParentNameField, SubjectField } from './fact-fields'
 
 /**
- * Six facts make a job. The ones he has are ticked off; the ones he does not
+ * A few facts make a job. The ones he has are ticked off; the ones he does not
  * are boxes to fill, here, so nothing sends him looking for another form.
  */
 export function MakeJob({ lead }: { lead: Lead }) {
@@ -28,10 +28,17 @@ export function MakeJob({ lead }: { lead: Lead }) {
     { label: 'Subject', value: lead.subject, Box: SubjectField },
     { label: 'Area', value: lead.area, Box: AreaField },
     { label: 'Days per week', value: lead.daysPerWeek, Box: DaysField },
-    { label: 'Pays per month', value: lead.budgetCents ? `${(lead.budgetCents / 100).toLocaleString('en-US')} ETB` : null, Box: BudgetField },
+    { label: 'Hours per day', value: lead.hoursPerDay, Box: HoursField },
+    {
+      label: 'Pay', Box: BudgetField,
+      value: lead.budgetCents
+        ? `${(lead.budgetCents / 100).toLocaleString('en-US')} ETB ${lead.budgetPeriod.replace('_', ' ')}` : null,
+    },
   ]
   const known = facts.filter((f) => f.value)
-  const missing = facts.filter((f) => !f.value)
+  // A monthly price can go out without the hours. An hourly one cannot be billed.
+  const optional = (label: string) => label === 'Hours per day' && lead.budgetPeriod !== 'per_hour'
+  const missing = facts.filter((f) => !f.value && !(optional(f.label) && lead.budgetCents))
 
   return (
     <form {...form} className="space-y-4">
@@ -54,7 +61,7 @@ export function MakeJob({ lead }: { lead: Lead }) {
           <p className="text-sm font-semibold text-amber-900">
             Still needed: {missing.map((f) => f.label.toLowerCase()).join(', ')}
           </p>
-          {missing.map(({ label, Box }) => <Box key={label} required />)}
+          {missing.map(({ label, Box }) => <Box key={label} required={!optional(label)} />)}
         </div>
       )}
 

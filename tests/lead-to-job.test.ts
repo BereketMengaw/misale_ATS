@@ -3,7 +3,8 @@ import { leadPhone, leadToJobFields, missingForJob, type LeadFacts } from '@/lib
 import { addDays, addisToday, daysLate, isDay, weekStartOf } from '@/lib/plan/week'
 
 const lead: LeadFacts = {
-  parentName: ' Almaz ', area: 'Bole', grade: 'Grade 5', subject: 'All subjects', daysPerWeek: 3, budgetCents: 450_050,
+  parentName: ' Almaz ', area: 'Bole', grade: 'Grade 5', subject: 'All subjects', daysPerWeek: 3,
+  hoursPerDay: null, budgetCents: 450_050, budgetPeriod: 'per_month',
 }
 
 describe('a lead becoming a job', () => {
@@ -19,16 +20,24 @@ describe('a lead becoming a job', () => {
     })
   })
 
+  it('carries an hourly rate with its hours, and asks for them when they are missing', () => {
+    const hourly: LeadFacts = { ...lead, budgetCents: 40_000, budgetPeriod: 'per_hour', hoursPerDay: 2 }
+    expect(leadToJobFields(hourly, 20)).toMatchObject({
+      ok: true, values: { rateAmount: 400, ratePeriod: 'per_hour', hoursPerSession: 2 },
+    })
+    expect(missingForJob({ ...hourly, hoursPerDay: null })).toEqual(['hours per day'])
+  })
+
   it('never puts private call notes in the public post', () => {
     const job = leadToJobFields({ ...lead, notes: 'House 12, divorced' } as LeadFacts, 20)
     expect(JSON.stringify(job)).not.toContain('House 12')
   })
 
   it('names everything that is missing', () => {
-    const empty: LeadFacts = { parentName: null, area: ' ', grade: null, subject: null, daysPerWeek: null, budgetCents: null }
-    expect(missingForJob(empty)).toEqual(["parent's name", 'grade', 'subject', 'area', 'days per week', 'monthly budget'])
+    const empty: LeadFacts = { parentName: null, area: ' ', grade: null, subject: null, daysPerWeek: null, hoursPerDay: null, budgetCents: null, budgetPeriod: 'per_month' }
+    expect(missingForJob(empty)).toEqual(["parent's name", 'grade', 'subject', 'area', 'days per week', 'pay'])
     expect(leadToJobFields({ ...lead, grade: null, budgetCents: null }, 20)).toEqual({
-      ok: false, error: 'Add the grade and monthly budget first, then make the job.',
+      ok: false, error: 'Add the grade and pay first, then make the job.',
     })
     expect(missingForJob(lead)).toEqual([])
   })

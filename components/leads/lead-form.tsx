@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Field, TextInput } from '@/components/ui/field'
 import { inputClass } from '@/components/ui/styles'
 import { LEAD_SOURCES, type KnownParent, type Lead, type LeadSource } from '@/lib/leads/types'
-import { AreaField, BudgetField, DaysField, GradeField, ParentNameField, SubjectField } from './fact-fields'
+import { AreaField, BudgetField, DaysField, GradeField, HoursField, ParentNameField, SubjectField } from './fact-fields'
 import { KnownParentNote } from './known-parent'
 import { SchoolPicker, type SchoolChoice } from './school-picker'
 
@@ -112,6 +112,7 @@ export function LeadForm({ schools, campaigns, lead }: {
         </div>
         <AreaField facts={lead} />
         <DaysField facts={lead} />
+        <HoursField facts={lead} />
         <BudgetField facts={lead} />
         <Field label="Notes" hint="Only you see these. They are never put in a job post.">
           <textarea name="notes" rows={3} maxLength={1000} defaultValue={lead?.notes ?? ''} className={`mt-1 ${inputClass}`} />

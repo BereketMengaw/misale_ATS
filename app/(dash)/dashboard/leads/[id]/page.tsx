@@ -110,7 +110,7 @@ export default async function LeadPage({ params, searchParams }: {
 
       <Fold title="Change the details">
         {/* A new key after each save, so the boxes show what is stored now. */}
-        <LeadForm key={[lead.parentName, lead.phone, lead.grade, lead.subject, lead.area, lead.daysPerWeek, lead.budgetCents].join()} lead={lead} {...choices} />
+        <LeadForm key={[lead.parentName, lead.phone, lead.grade, lead.subject, lead.area, lead.daysPerWeek, lead.hoursPerDay, lead.budgetCents, lead.budgetPeriod].join()} lead={lead} {...choices} />
         {!lead.jobPostId && lead.status !== 'lost' && (
           <div className="mt-5 flex flex-wrap items-start gap-2 border-t border-neutral-200 pt-4">
             {lead.status !== 'won' && (

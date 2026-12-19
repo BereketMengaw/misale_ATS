@@ -16,6 +16,7 @@ const COLUMNS = '*, schools(name), campaigns(name)'
 type LeadRow = {
   id: number; parent_name: string | null; phone: string; area: string | null; grade: string | null
   subject: string | null; days_per_week: number | null; budget_cents: number | null
+  budget_period: LeadFacts['budgetPeriod']; hours_per_day: number | null
   source: LeadSource; school_id: number | null; campaign_id: number | null; status: LeadStatus
   call_back_on: string | null; lost_reason: string | null; notes: string | null
   client_id: number | null; job_post_id: number | null; created_at: string
@@ -25,7 +26,8 @@ type LeadRow = {
 function facts(r: LeadRow): LeadFacts {
   return {
     parentName: r.parent_name, area: r.area, grade: r.grade, subject: r.subject,
-    daysPerWeek: r.days_per_week, budgetCents: r.budget_cents === null ? null : Number(r.budget_cents),
+    daysPerWeek: r.days_per_week, hoursPerDay: r.hours_per_day === null ? null : Number(r.hours_per_day),
+    budgetPeriod: r.budget_period, budgetCents: r.budget_cents === null ? null : Number(r.budget_cents),
   }
 }
 
@@ -138,6 +140,7 @@ export async function makeJobFromLead(leadId: number, operatorId: string): Promi
       grade: v.grade,
       area: v.area,
       days_per_week: v.daysPerWeek,
+      hours_per_session: v.hoursPerSession ?? null,
       rate_amount: v.rateAmount,
       rate_period: v.ratePeriod,
       commission_percent: v.commissionPercent,

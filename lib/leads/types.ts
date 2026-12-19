@@ -23,6 +23,8 @@ export const LOST_REASONS = [
   'Too expensive', 'Found another tutor', 'Only asking', 'No answer', 'Outside our area',
 ] as const
 
+export type BudgetPeriod = 'per_hour' | 'per_session' | 'per_month'
+
 export type Lead = {
   id: number
   parentName: string | null
@@ -31,8 +33,10 @@ export type Lead = {
   grade: string | null
   subject: string | null
   daysPerWeek: number | null
-  /** What the family will pay per month. */
+  hoursPerDay: number | null
+  /** What the family will pay, per `budgetPeriod`. */
   budgetCents: number | null
+  budgetPeriod: BudgetPeriod
   source: LeadSource
   schoolId: number | null
   schoolName: string | null

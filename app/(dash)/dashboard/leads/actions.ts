@@ -7,7 +7,7 @@ import type { CreatedState } from '@/lib/action-state'
 import { currentOperator, NOT_OPERATOR } from '@/lib/auth/operator'
 import { day, firstProblem, id, optionalId, present, text } from '@/lib/forms'
 import { normalizeFormData } from '@/lib/jobs/fields'
-import { leadPhone } from '@/lib/leads/to-job'
+import { leadPhone, MOST_PER_HOUR_ETB } from '@/lib/leads/to-job'
 import type { KnownParent } from '@/lib/leads/types'
 import { toCents } from '@/lib/money/commission'
 import { supabaseAdmin } from '@/lib/supabase/admin'
@@ -39,7 +39,9 @@ const leadSchema = z.object({
   grade: text(40),
   subject: text(80),
   daysPerWeek: z.coerce.number().int().min(1, 'From 1 to 7').max(7, 'From 1 to 7').nullable().optional(),
-  /** ETB per month, as typed. */
+  hoursPerDay: z.coerce.number().positive('More than 0').max(12, 'At most 12').nullable().optional(),
+  budgetPeriod: z.enum(['per_hour', 'per_session', 'per_month']).optional(),
+  /** ETB, as typed. */
   budget: z
     .string()
     .regex(/^\d{1,6}(\.\d{1,2})?$/, 'Use an amount in ETB, like 4500')
@@ -59,6 +61,8 @@ function toRow(v: Partial<z.output<typeof leadSchema>>) {
     grade: v.grade,
     subject: v.subject,
     days_per_week: v.daysPerWeek,
+    hours_per_day: v.hoursPerDay,
+    budget_period: v.budgetPeriod,
     budget_cents: v.budget ? toCents(Number(v.budget)) : v.budget,
     source: v.source,
     school_id: v.schoolId,
@@ -67,11 +71,21 @@ function toRow(v: Partial<z.output<typeof leadSchema>>) {
   })
 }
 
+/** "4500 per hour" is a month's pay with the wrong button, and it would be billed. */
+function payProblem(v: { budget?: string | null; budgetPeriod?: string }): string | null {
+  return v.budgetPeriod === 'per_hour' && Number(v.budget ?? 0) > MOST_PER_HOUR_ETB
+    ? `${Number(v.budget).toLocaleString('en-US')} ETB is too much for one hour. Is it per month?`
+    : null
+}
+
 /** Only the phone is required: a call can end before the rest is said. `id` is the new lead. */
 export async function createLead(_prev: ActionState, formData: FormData): Promise<CreatedState> {
   if (!(await currentOperator())) return NOT_OPERATOR
   const parsed = leadSchema.safeParse(normalizeFormData(formData))
   if (!parsed.success) return { error: firstProblem(parsed.error) }
+
+  const problem = payProblem(parsed.data)
+  if (problem) return { error: problem }
 
   const { data, error } = await supabaseAdmin()
     .from('leads').insert(toRow(parsed.data)).select('id').single()
@@ -87,6 +101,9 @@ export async function updateLead(_prev: ActionState, formData: FormData): Promis
   if (!(await currentOperator())) return NOT_OPERATOR
   const parsed = leadSchema.partial().extend({ leadId: id }).safeParse(normalizeFormData(formData))
   if (!parsed.success) return { error: firstProblem(parsed.error) }
+
+  const problem = payProblem(parsed.data)
+  if (problem) return { error: problem }
 
   const row = toRow(parsed.data)
   if (Object.keys(row).length === 0) return { error: 'Nothing to change.' }
