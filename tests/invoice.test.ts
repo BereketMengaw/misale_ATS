@@ -82,6 +82,52 @@ describe('a monthly invoice', () => {
   })
 })
 
+describe('a part month, charged by the lesson', () => {
+  // September 2026 holds 13 Mon/Wed/Fri lessons.
+  const from = (day: string) => ({ from: `2026-09-${day}`, to: '2026-09-30' })
+
+  it('charges a monthly rate for the lessons in those days', () => {
+    // From the 14th: 14, 16, 18, 21, 23, 25, 28, 30 = 8 of 13. 4500 × 8 ÷ 13 = 2769.23
+    const { split, description, lessons } = buildMonthlyInvoice(monthly, 2026, 9, from('14'))
+    expect(lessons).toBe(8)
+    expect(description).toBe('8 of 13 lessons')
+    expect(split).toMatchObject({ grossCents: 276923, commissionCents: 55385, netCents: 221538 })
+  })
+
+  it('counts the first and the last day', () => {
+    expect(lessonsInMonth(mwf, 2026, 9, { from: '2026-09-02', to: '2026-09-02' })).toBe(1)
+    expect(lessonsInMonth(mwf, 2026, 9, { from: '2026-09-28', to: '2026-09-30' })).toBe(2)
+  })
+
+  it('charges the whole month when no lesson was missed', () => {
+    const line = monthlyLine(monthly, 2026, 9, from('02'))
+    expect(line).toMatchObject({ description: 'Monthly fee', grossCents: 450000 })
+  })
+
+  it('charges nothing when no lesson fell in those days', () => {
+    expect(monthlyLine(monthly, 2026, 9, { from: '2026-09-01', to: '2026-09-01' }).grossCents).toBe(0)
+  })
+
+  it('counts only those days for hourly and per-lesson rates', () => {
+    expect(monthlyLine({ ...monthly, rateAmountEtb: 200, ratePeriod: 'per_hour' }, 2026, 9, from('14')).grossCents).toBe(320000)
+    expect(monthlyLine({ ...monthly, rateAmountEtb: 400, ratePeriod: 'per_session' }, 2026, 9, from('14')).grossCents).toBe(320000)
+  })
+
+  it('cannot count without a schedule, so a monthly rate stays whole', () => {
+    expect(monthlyLine({ ...monthly, schedule: null }, 2026, 9, from('14')).grossCents).toBe(450000)
+  })
+
+  it('two tutors sharing a month cost the family one month, to the cent', () => {
+    for (let day = 1; day < 30; day++) {
+      const d = (n: number) => `2026-09-${String(n).padStart(2, '0')}`
+      const first = buildMonthlyInvoice(monthly, 2026, 9, { from: d(1), to: d(day) })
+      const second = buildMonthlyInvoice(monthly, 2026, 9, { from: d(day + 1), to: d(30) })
+      expect(first.grossCents + second.grossCents).toBe(450000)
+      expect(first.split.commissionCents + first.split.netCents).toBe(first.grossCents)
+    }
+  })
+})
+
 describe('periods and due dates', () => {
   it('round-trips a period key', () => {
     expect(periodKey(2026, 9)).toBe('2026-09')

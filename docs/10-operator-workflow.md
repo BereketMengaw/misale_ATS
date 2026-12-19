@@ -124,8 +124,8 @@ and the fix. Checked against the code on 19 December 2026, while the agency desk
   made yet", with the button on it.
 - **Gap: hidden failures.** The result says "3 skipped" without saying why, though the reasons are
   already returned. Fix: list them with links.
-- **Gap: part months.** A monthly rate is billed in full even when lessons start on the 20th. Fix: a
-  tested proration function in `lib/money/`. The owner must choose the rule first.
+- **Part months: done.** Charged by the lesson (the owner's rule, 2026-12-19): the monthly rate × lessons in
+  those days ÷ lessons in the whole month. Drafts follow the dates until sent, and wait for a look.
 - **Too many taps:** each invoice is queued on its own. Fix: "Queue all".
 
 ### 13. Collect commission and pay tutors
@@ -173,7 +173,7 @@ and the fix. Checked against the code on 19 December 2026, while the agency desk
 6. Edit a parent; record a family's complaint. *Both happen by phone and have no home.*
 7. Commission by school and by month; printing cost. *Shows where the next flyers should go.*
 8. Flyer work and call-backs in the week view. *No double entry.*
-9. Part-month billing. *Fair to families, but needs the owner's rule.*
+9. Part-month billing. *Done: by the lesson.*
 
 ### Skip
 

@@ -213,7 +213,7 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
                         </Td>
                         <Td label="Status">
                           <Badge tone={status.tone}>{status.label}</Badge>
-                          {i.part_month && i.status === 'draft' && <span className="block text-xs text-amber-800">Part month. Check the amount.</span>}
+                          {i.part_month && i.status === 'draft' && <span className="block text-xs text-amber-800">Part month{/ of /.test(i.description ?? '') && `: ${i.description}`}. Check the amount.</span>}
                         </Td>
                         <Td align="right">
                           {i.status === 'paid' || i.status === 'cancelled' ? (

@@ -17,8 +17,13 @@ export type BillablePlacement = {
   schedule: Schedule | null
 }
 
-/** How many times each scheduled weekday falls in a given month. */
-export function lessonsInMonth(schedule: Schedule | null, year: number, month1to12: number): number {
+/** The days of a month that lessons ran, first and last included. YYYY-MM-DD. */
+export type LessonDays = { from: string; to: string }
+
+/** How many times each scheduled weekday falls in a given month, or in part of it. */
+export function lessonsInMonth(
+  schedule: Schedule | null, year: number, month1to12: number, part: LessonDays | null = null,
+): number {
   if (!schedule?.days?.length) return 0
 
   const wanted = new Set(schedule.days.map((d) => DAY_INDEX[d]).filter((n) => n !== undefined))
@@ -27,6 +32,8 @@ export function lessonsInMonth(schedule: Schedule | null, year: number, month1to
   const daysInMonth = new Date(Date.UTC(year, month1to12, 0)).getUTCDate()
   let count = 0
   for (let day = 1; day <= daysInMonth; day++) {
+    const date = `${periodKey(year, month1to12)}-${String(day).padStart(2, '0')}`
+    if (part && (date < part.from || date > part.to)) continue
     if (wanted.has(new Date(Date.UTC(year, month1to12 - 1, day)).getUTCDay())) count++
   }
   return count
@@ -39,21 +46,37 @@ export type InvoiceLine = {
   grossCents: number
 }
 
+/**
+ * A part month is charged by the lesson, which is the owner's rule: a monthly
+ * rate × the lessons in those days ÷ the lessons in the whole month. With no
+ * schedule there is nothing to count, so a monthly rate stays whole.
+ */
 export function monthlyLine(
   p: BillablePlacement,
   year: number,
   month1to12: number,
+  part: LessonDays | null = null,
 ): InvoiceLine {
+  const whole = lessonsInMonth(p.schedule, year, month1to12)
+  const lessons = part ? lessonsInMonth(p.schedule, year, month1to12, part) : whole
+
   if (p.ratePeriod === 'per_month') {
+    if (part && whole > 0 && lessons < whole) {
+      return {
+        description: `${lessons} of ${whole} lessons`,
+        lessons,
+        hours: 0,
+        grossCents: Math.round((toCents(p.rateAmountEtb) * lessons) / whole),
+      }
+    }
     return {
       description: 'Monthly fee',
-      lessons: lessonsInMonth(p.schedule, year, month1to12),
+      lessons: whole,
       hours: 0,
       grossCents: toCents(p.rateAmountEtb),
     }
   }
 
-  const lessons = lessonsInMonth(p.schedule, year, month1to12)
   const hoursEach = p.schedule?.hours ?? 0
 
   if (p.ratePeriod === 'per_session') {
@@ -80,8 +103,9 @@ export function buildMonthlyInvoice(
   p: BillablePlacement,
   year: number,
   month1to12: number,
+  part: LessonDays | null = null,
 ): MonthlyInvoice {
-  const line = monthlyLine(p, year, month1to12)
+  const line = monthlyLine(p, year, month1to12, part)
   return {
     ...line,
     split: splitCents(line.grossCents, p.commissionPercent),
@@ -111,15 +135,18 @@ export type PlacementDates = {
 }
 
 export type BillingDecision =
-  /** `check` says why a person should look before the bill goes out. */
-  | { bill: true; check: string | null }
+  /**
+   * `check` says why a person should look before the bill goes out. `part` is
+   * the days to charge for, or null for the whole month.
+   */
+  | { bill: true; check: string | null; part: LessonDays | null }
   | { bill: false; reason: string }
 
 /**
  * Whether a month is billed at all, from the dates alone. Days are YYYY-MM-DD.
  *
- * A month that lessons only partly cover is billed in full, as it always was,
- * and marked. How to bill part of a month is the owner's rule to choose.
+ * A month that lessons only partly cover is charged by the lesson, and marked:
+ * the count comes from the agreed days, and only a person knows of one missed.
  */
 export function billingDecision(p: PlacementDates, period: string): BillingDecision {
   const start = p.startsOn ?? p.hiredOn
@@ -139,21 +166,32 @@ export function billingDecision(p: PlacementDates, period: string): BillingDecis
     return { bill: false, reason: 'lessons are not running' }
   }
 
+  const last = lastDayOf(period)
+  let from = `${period}-01`
+  let to = last
   const checks: string[] = []
   if (start.slice(0, 7) === period && start.slice(8) !== '01') {
+    from = start
     checks.push(
       p.startsOn
         ? `lessons started on ${p.startsOn}`
         : `the tutor was hired on ${p.hiredOn} and no start date is set`,
     )
   }
-  if (p.endsOn?.slice(0, 7) === period && p.endsOn !== lastDayOf(period)) {
+  if (p.endsOn?.slice(0, 7) === period && p.endsOn !== last) {
+    to = p.endsOn
     checks.push(`lessons ${p.status === 'ended' ? 'ended' : 'were to end'} on ${p.endsOn}`)
   }
   if (p.status === 'active' && p.endsOn && p.endsOn.slice(0, 7) < period) {
     checks.push(`the agreed end was ${p.endsOn}, but it was never ended`)
   }
-  return { bill: true, check: checks.length > 0 ? checks.join(' and ') : null }
+  // Dates the wrong way round are a typing mistake. Count nothing from them.
+  const inPart = from <= to && (from !== `${period}-01` || to !== last)
+  return {
+    bill: true,
+    check: checks.length > 0 ? checks.join(' and ') : null,
+    part: inPart ? { from, to } : null,
+  }
 }
 
 function lastDayOf(period: string): string {

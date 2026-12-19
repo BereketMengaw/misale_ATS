@@ -11,8 +11,8 @@ import {
 } from './setup'
 import { POST as websiteRequest } from '@/app/api/leads/route'
 import { GET as keepalive } from '@/app/api/keepalive/route'
-import { generateInvoices, queueAllInvoices } from '@/app/(dash)/dashboard/money/actions'
-import { hire, presentTop } from '@/app/(dash)/dashboard/jobs/actions'
+import { generateInvoices, queueAllInvoices, queueInvoice } from '@/app/(dash)/dashboard/money/actions'
+import { endPlacement, hire, presentTop, setSchedule } from '@/app/(dash)/dashboard/jobs/actions'
 import * as leadActions from '@/app/(dash)/dashboard/leads/actions'
 import * as settingsActions from '@/app/(dash)/dashboard/settings/actions'
 import { getBot } from '@/lib/bot/bot'
@@ -206,6 +206,44 @@ describe('4. part months', () => {
     const sent = await queueAllInvoices({}, form({ period: '2019-05' }))
     expect(sent.left).toHaveLength(1)
     expect((await draft(p.id, '2019-05')).status).toBe('draft')
+  })
+
+  // May 2019 holds 14 Mon/Wed/Fri lessons, and 5 of them fall by the 10th.
+  const mwf = JSON.stringify({ days: ['mon', 'wed', 'fri'], time: '17:00', hours: 2 })
+  const price = (id: number, period: string) =>
+    row('select status, gross_cents::int, commission_cents::int, net_cents::int, description from invoices where placement_id = $1 and period = $2', [id, period])
+
+  it('a draft follows the last day, by the lesson, and is sent once he taps it', async () => {
+    const p = await newPlacement({ starts_on: '2019-01-01', schedule: mwf })
+    const id = await newInvoice(p, '2019-05')
+    const ended = await endPlacement({}, form({ placementId: p.id, lastDay: '2019-05-10', reason: 'tutor_left' }))
+    expect(ended.error).toContain('year')
+    await endPlacementOn(p.id, '2019-05-10', 'tutor_left', operator.id)
+    // Sent before it was worked out again: refused once, with the new amount.
+    expect((await queueInvoice({}, form({ invoiceId: id }))).error).toContain('1,607.14')
+    expect(await price(p.id, '2019-05')).toEqual({
+      status: 'draft', gross_cents: 160714, commission_cents: 32143, net_cents: 128571, description: '5 of 14 lessons',
+    })
+    expect((await queueInvoice({}, form({ invoiceId: id }))).ok).toBe('Added to To send.')
+  })
+
+  it('a new start date changes the draft, and never an invoice already sent', async () => {
+    const p = await newPlacement({ starts_on: '2019-01-01', schedule: mwf })
+    await newInvoice(p, '2019-04', { status: 'sent' })
+    await newInvoice(p, '2019-05')
+    const saved = new FormData()
+    for (const [k, v] of [['id', p.id], ['days', 'mon'], ['days', 'wed'], ['days', 'fri'], ['time', '17:00'], ['hours', 2], ['startsOn', '2019-05-13']] as const) saved.append(k, String(v))
+    expect((await setSchedule({}, saved)).ok).toBe('Saved. 1 draft invoice has a new amount.')
+    expect(await price(p.id, '2019-05')).toMatchObject({ gross_cents: 289286, description: '9 of 14 lessons' })
+    expect(await price(p.id, '2019-04')).toMatchObject({ gross_cents: 450000 })
+  })
+
+  it('leaving before the first lesson of the month cancels its draft', async () => {
+    const p = await newPlacement({ starts_on: '2019-01-01', schedule: mwf })
+    await newInvoice(p, '2019-09')
+    await endPlacementOn(p.id, '2019-09-01', 'tutor_left', operator.id)
+    await queueAllInvoices({}, form({ period: '2019-09' }))
+    expect((await price(p.id, '2019-09')).status).toBe('cancelled')
   })
 
   it('a month that ran to its last day is not marked, and is sent', async () => {

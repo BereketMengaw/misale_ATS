@@ -16,7 +16,7 @@ export type GenerateState = {
   ok?: string
   /** Who was not billed and why, to list with a link to each job. */
   skipped?: SkippedInvoice[]
-  /** Billed in full though lessons did not run the whole month. */
+  /** Charged by the lesson, because they did not run the whole month. */
   flagged?: FlaggedInvoice[]
 }
 

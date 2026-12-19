@@ -316,6 +316,23 @@ export async function messageTalentPool(formData: FormData): Promise<void> {
 
 export type ScheduleState = { error?: string; ok?: string }
 
+/** Draft invoices follow the dates. The save already happened, so a failure here is only said. */
+async function repriced(placementId: number): Promise<string> {
+  const { priceDraftsAgain } = await import('@/lib/invoices/service')
+  try {
+    const { changed, cancelled } = await priceDraftsAgain(placementId)
+    revalidatePath('/dashboard/money')
+    revalidatePath('/dashboard')
+    return [
+      changed > 0 ? `${changed} draft invoice${changed === 1 ? ' has' : 's have'} a new amount.` : '',
+      cancelled > 0 ? 'The last month had no lessons, so its draft was cancelled.' : '',
+    ].filter(Boolean).join(' ')
+  } catch (err) {
+    console.error('could not work out the drafts again', err instanceof Error ? err.message : err)
+    return 'Draft invoices were not worked out again. They will be when you send them.'
+  }
+}
+
 /**
  * Records what was agreed for the placement. Nothing is scheduled and nothing
  * is sent. It lives with the job's actions because the placement is now shown
@@ -345,7 +362,9 @@ export async function setSchedule(_prev: ScheduleState, formData: FormData): Pro
     .maybeSingle()
 
   if (placement) revalidatePath(`/dashboard/jobs/${placement.job_post_id}`)
-  return { ok: 'Saved.' }
+
+  const drafts = await repriced(placementId)
+  return { ok: ['Saved.', drafts].filter(Boolean).join(' ') }
 }
 
 /**
@@ -579,11 +598,13 @@ export async function endPlacement(_prev: ActionState, formData: FormData): Prom
   refreshJob(result.jobId)
   revalidatePath('/dashboard/money')
   if (result.already) return { ok: `Already ended. The last day was ${result.lastDay}.` }
+  const drafts = await repriced(v.placementId)
   return {
     ok: [
       `Ended. The last day is ${result.lastDay}.`,
       result.cancelled > 0 ? `${result.cancelled} later draft invoice${result.cancelled === 1 ? '' : 's'} cancelled.` : '',
-      result.toCheck > 0 ? 'The draft for the last month is marked for you to check.' : '',
+      drafts,
+      result.toCheck > 0 && !drafts ? 'The draft for the last month is marked for you to check.' : '',
       result.alreadySent.length > 0
         ? `Already sent for days after it: ${result.alreadySent.join(', ')}. Settle with the family.`
         : '',

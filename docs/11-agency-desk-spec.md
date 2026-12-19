@@ -90,8 +90,8 @@ Backend:
 3. **Introduction at hire** goes into `outbox` in the same step, once. Contact release is respected.
 4. **End placement** (last day, reason) and **Find a replacement** (a new draft job copied from the old
    one, same parent, once per placement). Ended placements are not invoiced for months after their last
-   day. The month that contains it is billed as now and flagged; part-month billing waits for the
-   owner's rule.
+   day. The month that contains it is charged by the lesson and flagged (`monthlyLine` in
+   `lib/money/invoice.ts`).
 5. **Today kinds:** `invoices-not-made` (with the button), `payouts-due`, `unmatched-payments`,
    `nobody-said-yes` (24 hours, ask the next 3), `no-applicants` (7 days), `expired-job`, `draft-job`.
 6. **Operator check** in every older server action.

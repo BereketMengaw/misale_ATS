@@ -45,7 +45,7 @@ export type FlaggedInvoice = { placementId: number; jobId: number; job: string; 
 export type GenerateResult = {
   created: number
   skipped: SkippedInvoice[]
-  /** Billed in full, but lessons did not run the whole month. Look before sending. */
+  /** Lessons did not run the whole month, so they were counted. Look before sending. */
   flagged: FlaggedInvoice[]
   error?: string
 }
@@ -55,6 +55,11 @@ type PlacementToBill = {
   rate_period: BillablePlacement['ratePeriod']; commission_percent: number; schedule: Schedule | null
   status: string; starts_on: string | null; ends_on: string | null; created_at: string
   job_posts: { subject: string; grade: string; area: string } | null
+}
+
+/** Why to look, and what was charged: "lessons started on 2026-12-14. 8 of 13 lessons charged". */
+function whyCheck(check: string, invoice: MonthlyInvoice, wasCounted: boolean): string {
+  return `${check}. ${wasCounted ? `${invoice.description} charged` : 'The full month is charged'}`
 }
 
 type ToBill = FlaggedInvoice & { check: string | null; commissionPercent: number; invoice: MonthlyInvoice }
@@ -114,16 +119,17 @@ export async function planMonths(periods: string[]): Promise<MonthPlan[]> {
       const commissionPercent = Number(p.commission_percent)
       const invoice = buildMonthlyInvoice(
         { rateAmountEtb: Number(p.rate_amount), ratePeriod: p.rate_period, commissionPercent, schedule: p.schedule },
-        year, month,
+        year, month, decision.part,
       )
       if (invoice.grossCents <= 0) {
         plan.skipped.push({
           ...where, code: 'nothing-to-bill',
-          reason: p.schedule ? 'nothing to bill this month' : 'no schedule, so the lessons cannot be counted',
+          reason: p.schedule ? `no lessons fell in ${decision.part ? 'those days' : 'this month'}` : 'no schedule, so the lessons cannot be counted',
         })
         continue
       }
-      plan.toBill.push({ ...where, reason: decision.check ?? '', check: decision.check, commissionPercent, invoice })
+      const check = decision.check && whyCheck(decision.check, invoice, !!decision.part && !!p.schedule)
+      plan.toBill.push({ ...where, reason: check ?? '', check, commissionPercent, invoice })
     }
     return plan
   })
@@ -191,6 +197,81 @@ export async function generateMonth(period: string): Promise<GenerateResult> {
   return { created, skipped, flagged }
 }
 
+type DraftPrice = { grossCents: number; changed: boolean; cancelled: boolean; left: string | null }
+
+/**
+ * Work a draft out again from the dates and schedule as they are now.
+ *
+ * A start date, a last day or a schedule can all change after a draft is made,
+ * and the family must be charged for the lessons as they stand. Only a draft is
+ * ever touched: once a family has the bill, its amount does not move.
+ */
+async function priceDraftAgain(invoiceId: number): Promise<DraftPrice | null> {
+  const db = supabaseAdmin()
+  const { data: inv } = await db
+    .from('invoices')
+    .select('period, gross_cents, commission_percent, part_month, description, placements(rate_amount, rate_period, schedule, status, starts_on, ends_on, created_at)')
+    .eq('id', invoiceId).eq('status', 'draft')
+    .maybeSingle().throwOnError()
+  const month = inv && parsePeriod(inv.period)
+  if (!inv || !month) return null
+
+  const p = inv.placements as unknown as PlacementToBill
+  const was = Number(inv.gross_cents)
+  const decision = billingDecision(
+    { status: p.status, startsOn: p.starts_on, endsOn: p.ends_on, hiredOn: addisToday(new Date(p.created_at)) },
+    inv.period,
+  )
+  if (!decision.bill) return { grossCents: was, changed: false, cancelled: false, left: decision.reason }
+
+  const commissionPercent = Number(inv.commission_percent)
+  const invoice = buildMonthlyInvoice(
+    { rateAmountEtb: Number(p.rate_amount), ratePeriod: p.rate_period, commissionPercent, schedule: p.schedule },
+    month.year, month.month, decision.part,
+  )
+
+  if (invoice.grossCents <= 0) {
+    // The tutor left before the first lesson of the month: nothing is owed.
+    const cancel = p.status === 'ended' && !!p.schedule
+    if (cancel) {
+      await db.from('invoices').update({ status: 'cancelled' })
+        .eq('id', invoiceId).eq('status', 'draft').throwOnError()
+    }
+    return { grossCents: was, changed: false, cancelled: cancel, left: 'no lessons can be counted for that month' }
+  }
+
+  const changed = invoice.grossCents !== was
+  const partMonth = decision.check !== null
+  if (changed || partMonth !== inv.part_month || invoice.description !== inv.description) {
+    await db.from('invoices')
+      .update({
+        gross_cents: invoice.split.grossCents,
+        commission_cents: invoice.split.commissionCents,
+        net_cents: invoice.split.netCents,
+        description: invoice.description,
+        part_month: partMonth,
+      })
+      .eq('id', invoiceId).eq('status', 'draft').throwOnError()
+  }
+  return {
+    grossCents: invoice.grossCents, changed, cancelled: false,
+    left: decision.check && whyCheck(decision.check, invoice, !!decision.part && !!p.schedule),
+  }
+}
+
+/** After a placement's dates or days change. What happened to its drafts. */
+export async function priceDraftsAgain(placementId: number): Promise<{ changed: number; cancelled: number }> {
+  const { data } = await supabaseAdmin()
+    .from('invoices').select('id').eq('placement_id', placementId).eq('status', 'draft').throwOnError()
+  const result = { changed: 0, cancelled: 0 }
+  for (const { id } of data) {
+    const price = await priceDraftAgain(id)
+    if (price?.changed) result.changed++
+    if (price?.cancelled) result.cancelled++
+  }
+  return result
+}
+
 export type QueueResult =
   | { ok: true; via: 'telegram' | 'queue' }
   /** `waiting`: it is in To send. Otherwise another tap sent it, or is sending it. */
@@ -221,6 +302,13 @@ export async function queueInvoiceMessage(invoiceId: number, chase = false): Pro
   if (inv.status === 'paid') return { ok: false, reason: 'It is already paid.' }
   if (inv.status === 'cancelled') return { ok: false, reason: 'It was cancelled.' }
 
+  // Never send an amount he has not seen.
+  const price = inv.status === 'draft' ? await priceDraftAgain(inv.id) : null
+  if (price?.cancelled) return { ok: false, reason: 'No lessons fell in that month, so it was cancelled.' }
+  if (price?.changed) {
+    return { ok: false, reason: `The dates changed, so it is now ${formatEtb(price.grossCents)} ETB. Check it, then tap again.` }
+  }
+
   const purpose = chase ? 'overdue' : 'invoice'
   const { data: waiting } = await db
     .from('outbox').select('id')
@@ -236,7 +324,8 @@ export async function queueInvoiceMessage(invoiceId: number, chase = false): Pro
         .or(`chased_at.is.null,chased_at.lt.${before(CHASE_AFTER_MS)}`)
     : db.from('invoices').update({ status: 'sent', sent_at: now.toISOString() }).eq('id', inv.id)
         .or(`status.eq.draft,and(status.eq.sent,sent_at.is.null),and(status.eq.sent,sent_at.lt.${before(RESEND_AFTER_MS)})`)
-  const { data: claimed, error } = await claim.select('id')
+  // The amount too: it may have been worked out again since it was read.
+  const { data: claimed, error } = await claim.eq('gross_cents', inv.gross_cents).select('id')
   if (error) return { ok: false, reason: error.message }
   if (!claimed?.length) return { ok: true, via: 'already', waiting: false }
 
@@ -279,18 +368,12 @@ export type QueueAllResult = {
 /**
  * Every draft invoice at once. Sequential: it is one tap, and Telegram has limits.
  *
- * The dates are read again here rather than trusted from when the draft was
+ * Each is worked out again here rather than trusted from when the draft was
  * made. A start or last day written since then may have made it a part month.
  */
 export async function queueAllDrafts(period: string | null): Promise<QueueAllResult> {
-  const drafts = await allRows<{
-    id: number; reference: string; period: string; part_month: boolean
-    placements: { status: string; starts_on: string | null; ends_on: string | null; created_at: string }
-  }>((from, to) => {
-    const q = supabaseAdmin()
-      .from('invoices')
-      .select('id, reference, period, part_month, placements(status, starts_on, ends_on, created_at)')
-      .eq('status', 'draft')
+  const drafts = await allRows<{ id: number; reference: string }>((from, to) => {
+    const q = supabaseAdmin().from('invoices').select('id, reference').eq('status', 'draft')
     return (period ? q.eq('period', period) : q).order('id').range(from, to)
   })
 
@@ -299,20 +382,20 @@ export async function queueAllDrafts(period: string | null): Promise<QueueAllRes
     const leave = (reason: string) =>
       result.left.push({ invoiceId: d.id, reference: d.reference, reason })
 
-    const p = d.placements
-    const decision = billingDecision(
-      {
-        status: p.status, startsOn: p.starts_on, endsOn: p.ends_on,
-        hiredOn: addisToday(new Date(p.created_at)),
-      },
-      d.period,
-    )
-    if (!decision.bill) {
-      leave(decision.reason)
+    const price = await priceDraftAgain(d.id).catch((err: unknown) => {
+      console.error('could not work out an invoice', err instanceof Error ? err.message : err)
+      return 'failed' as const
+    })
+    if (price === 'failed') {
+      leave('The amount could not be checked. Try again.')
       continue
     }
-    if (decision.check || d.part_month) {
-      leave(decision.check ?? 'lessons did not run the whole month')
+    if (price?.left) {
+      leave(price.left)
+      continue
+    }
+    if (price?.changed) {
+      leave(`the amount changed to ${formatEtb(price.grossCents)} ETB`)
       continue
     }
 

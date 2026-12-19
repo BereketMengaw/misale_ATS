@@ -15,18 +15,20 @@ describe('which months a placement is billed for', () => {
   const ended = { ...p, status: 'ended', endsOn: '2026-12-10' }
 
   it('bills a running placement with nothing to check', () => {
-    expect(billingDecision(p, '2026-12')).toEqual({ bill: true, check: null })
+    expect(billingDecision(p, '2026-12')).toEqual({ bill: true, check: null, part: null })
   })
 
   it('bills the month of the last day, marked, and no month after it', () => {
-    expect(billingDecision(ended, '2026-11')).toEqual({ bill: true, check: null })
-    expect(billingDecision(ended, '2026-12')).toEqual({ bill: true, check: 'lessons ended on 2026-12-10' })
+    expect(billingDecision(ended, '2026-11')).toEqual({ bill: true, check: null, part: null })
+    expect(billingDecision(ended, '2026-12')).toEqual({
+      bill: true, check: 'lessons ended on 2026-12-10', part: { from: '2026-12-01', to: '2026-12-10' },
+    })
     expect(billingDecision(ended, '2027-01')).toEqual({ bill: false, reason: 'lessons ended on 2026-12-10' })
   })
 
   it('does not mark a month that ran to its last day', () => {
-    expect(billingDecision({ ...ended, endsOn: '2026-12-31' }, '2026-12')).toEqual({ bill: true, check: null })
-    expect(billingDecision({ ...ended, endsOn: '2028-02-29' }, '2028-02')).toEqual({ bill: true, check: null })
+    expect(billingDecision({ ...ended, endsOn: '2026-12-31' }, '2026-12')).toEqual({ bill: true, check: null, part: null })
+    expect(billingDecision({ ...ended, endsOn: '2028-02-29' }, '2028-02')).toEqual({ bill: true, check: null, part: null })
     expect(billingDecision({ ...ended, endsOn: '2028-02-28' }, '2028-02')).toMatchObject({ bill: true, check: expect.any(String) })
   })
 
@@ -36,15 +38,28 @@ describe('which months a placement is billed for', () => {
     // The hire stands in for a missing start date, so it marks a part month too.
     expect(billingDecision({ ...p, startsOn: null }, '2026-09')).toEqual({
       bill: true, check: 'the tutor was hired on 2026-09-28 and no start date is set',
+      part: { from: '2026-09-28', to: '2026-09-30' },
     })
-    expect(billingDecision({ ...p, startsOn: null, hiredOn: '2026-09-01' }, '2026-09')).toEqual({ bill: true, check: null })
-    expect(billingDecision({ ...p, startsOn: null }, '2026-10')).toEqual({ bill: true, check: null })
+    expect(billingDecision({ ...p, startsOn: null, hiredOn: '2026-09-01' }, '2026-09')).toEqual({ bill: true, check: null, part: null })
+    expect(billingDecision({ ...p, startsOn: null }, '2026-10')).toEqual({ bill: true, check: null, part: null })
     // Entered late: the written start date wins over the day of the hire.
-    expect(billingDecision({ ...p, startsOn: '2026-08-20' }, '2026-08')).toEqual({ bill: true, check: 'lessons started on 2026-08-20' })
+    expect(billingDecision({ ...p, startsOn: '2026-08-20' }, '2026-08')).toEqual({
+      bill: true, check: 'lessons started on 2026-08-20', part: { from: '2026-08-20', to: '2026-08-31' },
+    })
   })
 
   it('still bills one past its agreed end that nobody ended, and says so', () => {
     expect(billingDecision({ ...p, endsOn: '2026-11-30' }, '2026-12')).toMatchObject({ bill: true, check: expect.stringContaining('never ended') })
+  })
+
+  it('counts nothing from dates the wrong way round', () => {
+    expect(billingDecision({ ...p, startsOn: '2026-12-19', endsOn: '2026-12-11' }, '2026-12'))
+      .toMatchObject({ bill: true, check: expect.any(String), part: null })
+  })
+
+  it('charges only the days between, when one month holds both the start and the end', () => {
+    expect(billingDecision({ ...ended, startsOn: '2026-12-03' }, '2026-12'))
+      .toMatchObject({ part: { from: '2026-12-03', to: '2026-12-10' } })
   })
 
   it('does not bill a paused one, or an ended one with no last day', () => {
