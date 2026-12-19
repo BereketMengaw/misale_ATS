@@ -14,11 +14,11 @@ const BASE =
 
 const VARIANT: Record<Variant, string> = {
   next: 'bg-accent-500 text-ink hover:bg-accent-400',
-  primary: 'bg-ink text-paper hover:bg-neutral-700',
+  primary: 'bg-brand text-white hover:bg-brand-dark',
   secondary: 'border border-field bg-white text-ink hover:bg-neutral-100',
   success: 'bg-green-700 text-white hover:bg-green-800',
   ghost: 'text-neutral-600 underline underline-offset-4 hover:text-ink',
-  onDark: 'border border-neutral-400 text-paper hover:bg-neutral-700',
+  onDark: 'border border-green-200 text-white hover:bg-brand-dark',
 }
 
 // Every size is at least 44px tall on a phone. `sm` tightens on a laptop only.
@@ -36,7 +36,7 @@ export function buttonClass(variant: Variant = 'secondary', size: Size = 'md'): 
 /** Every text input, select and textarea. 16px on a phone, or iOS zooms the page. */
 export const inputClass =
   'min-h-11 w-full min-w-0 rounded-md border border-field bg-white px-3 py-2 text-base text-ink sm:text-sm ' +
-  'placeholder:text-neutral-400 focus:border-ink focus:outline-none focus:ring-2 focus:ring-ink/25'
+  'placeholder:text-neutral-400 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/25'
 
 /** A plain link inside text. */
 export const linkClass = 'underline underline-offset-4 hover:text-ink'

@@ -20,8 +20,8 @@ export function Card({
     good: 'border-green-200 bg-green-50',
     alarm: 'border-red-300 bg-red-50',
     pending: 'border-dashed border-field bg-white',
-    /** The dark one holds the next thing to do. One per screen. */
-    next: 'border-ink bg-ink text-paper',
+    /** The deep green one holds the next thing to do. One per screen. */
+    next: 'border-brand-deep bg-brand-deep text-white',
   }
   return (
     <section id={id} className={`scroll-mt-4 overflow-hidden rounded-xl border ${tones[tone]} ${className}`}>

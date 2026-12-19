@@ -5,7 +5,8 @@ import { signOut } from '@/app/login/actions'
 import { todayCount } from '@/lib/dashboard/today'
 import { LoadError } from '@/components/ui'
 import { ResultsProvider } from '@/components/results'
-import { BottomNav, TopNav } from './nav'
+import { Icon } from '@/components/icon'
+import { BottomNav, SideNav } from './nav'
 
 export default async function DashLayout({ children }: { children: React.ReactNode }) {
   const supabase = await supabaseServer()
@@ -26,26 +27,56 @@ export default async function DashLayout({ children }: { children: React.ReactNo
 
   const name = operator?.full_name ?? operator?.email ?? user.email
 
+  // The columns only exist for an operator; anyone else has nowhere to go.
+  const beside = operator ? 'lg:pl-60 print:pl-0' : ''
+
   return (
     <div className="min-h-screen">
-      <header className="bg-ink text-paper print:hidden">
-        <div className="mx-auto flex min-h-14 max-w-[1168px] items-center justify-between gap-4 px-4 sm:px-6">
-          <div className="flex items-center gap-6">
-            <Link
-              href="/dashboard"
-              className="flex min-h-11 items-center font-display text-xl font-bold tracking-tight focus-visible:outline-paper"
-            >
-              Misale
-            </Link>
-            {operator && <TopNav waiting={waiting} />}
-          </div>
-          <div className={operator ? 'hidden lg:block' : ''}>
-            <Account name={name} dark />
-          </div>
+      {operator && (
+        <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 flex-col border-r border-neutral-200 bg-white lg:flex print:hidden">
+          <div className="flex h-[4.5rem] shrink-0 items-center border-b border-neutral-200 px-5"><Brand /></div>
+          <SideNav
+            waiting={waiting}
+            signOut={
+              <form action={signOut}>
+                <button className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 text-sm font-semibold text-neutral-700 transition-colors hover:bg-green-50 hover:text-ink">
+                  <Icon name="signout" /> Sign out
+                </button>
+              </form>
+            }
+          />
+        </aside>
+      )}
+
+      <header className={`border-b border-neutral-200 bg-white print:hidden ${beside}`}>
+        <div className="flex min-h-14 items-center justify-between gap-4 px-4 sm:px-6 lg:h-[4.5rem] lg:px-8">
+          <div className={operator ? 'lg:hidden' : ''}><Brand /></div>
+          {operator && <p className="hidden text-xl font-bold lg:block">Hello, {firstName(name)}</p>}
+          {operator ? (
+            <div className="flex items-center gap-4">
+              <Link
+                href="/dashboard"
+                className="relative flex size-11 items-center justify-center rounded-full text-neutral-700 hover:bg-green-50"
+              >
+                <Icon name="bell" size={22} />
+                {waiting > 0 && <span className="absolute right-2.5 top-2.5 size-2.5 rounded-full bg-red-600 ring-2 ring-white" />}
+                <span className="sr-only">{waiting > 0 ? `${waiting} things need you. Open Today` : 'Nothing is waiting. Open Today'}</span>
+              </Link>
+              <div className="hidden items-center gap-3 lg:flex">
+                <span aria-hidden="true" className="flex size-10 items-center justify-center rounded-full bg-green-100 font-bold text-green-800">
+                  {firstName(name).charAt(0).toUpperCase()}
+                </span>
+                <span className="max-w-[14rem] truncate text-sm font-semibold">{name}</span>
+              </div>
+            </div>
+          ) : (
+            <Account name={name} />
+          )}
         </div>
       </header>
 
-      <main className="px-4 pb-28 pt-5 sm:px-6 lg:pb-12 lg:pt-8">
+      <main className={`print:p-0 ${beside}`}>
+        <div className="px-4 pb-28 pt-5 sm:px-6 lg:px-8 lg:pb-12 lg:pt-7">
         {operator ? (
           <ResultsProvider>{children}</ResultsProvider>
         ) : error ? (
@@ -59,6 +90,7 @@ export default async function DashLayout({ children }: { children: React.ReactNo
             </p>
           </div>
         )}
+        </div>
       </main>
 
       {operator && <BottomNav waiting={waiting} account={<Account name={name} />} />}
@@ -66,16 +98,26 @@ export default async function DashLayout({ children }: { children: React.ReactNo
   )
 }
 
-function Account({ name, dark = false }: { name: string | undefined; dark?: boolean }) {
+function Brand() {
   return (
-    <div className={`flex items-center justify-between gap-4 text-sm ${dark ? 'text-neutral-200' : 'text-neutral-600'}`}>
+    <Link href="/dashboard" className="flex min-h-11 items-center gap-2 text-xl font-bold tracking-tight">
+      <span aria-hidden="true" className="flex size-9 items-center justify-center rounded-full bg-brand text-lg text-white">M</span>
+      Misale
+    </Link>
+  )
+}
+
+/** "Bella" from "Bella Chao" or from an email address, which is what there is until a name is set. */
+function firstName(name: string | undefined): string {
+  return name?.split('@')[0].trim().split(/\s+/)[0] || 'there'
+}
+
+function Account({ name }: { name: string | undefined }) {
+  return (
+    <div className="flex items-center justify-between gap-4 text-sm text-neutral-600">
       <span className="truncate">{name}</span>
       <form action={signOut}>
-        <button
-          className={`min-h-11 whitespace-nowrap underline underline-offset-4 ${dark ? 'hover:text-white focus-visible:outline-paper' : 'hover:text-ink'}`}
-        >
-          Sign out
-        </button>
+        <button className="min-h-11 whitespace-nowrap underline underline-offset-4 hover:text-ink">Sign out</button>
       </form>
     </div>
   )

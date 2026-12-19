@@ -29,7 +29,7 @@ export function ResultsProvider({ children }: { children: React.ReactNode }) {
   return (
     <ShowResult.Provider value={show}>
       {children}
-      <div aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 px-3 lg:bottom-4">
+      <div aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-30 px-3 lg:bottom-4 lg:left-60">
         {result && (
           <section
             key={shown.n}

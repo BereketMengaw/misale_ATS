@@ -9,7 +9,7 @@
 
   /* One focus ring everywhere, for anything that does not draw its own. */
   :focus-visible {
-    outline: 2px solid theme('colors.ink');
+    outline: 2px solid theme('colors.brand.DEFAULT');
     outline-offset: 2px;
   }
 
@@ -17,17 +17,17 @@
     @apply cursor-pointer;
   }
 
-  /* Big enough to hit with a thumb, and in the ink of everything else. */
+  /* Big enough to hit with a thumb, and in the green of everything else. */
   input[type='checkbox'],
   input[type='radio'] {
-    accent-color: theme('colors.ink');
+    accent-color: theme('colors.brand.DEFAULT');
     width: 1.25rem;
     height: 1.25rem;
     flex-shrink: 0;
   }
 
   ::selection {
-    @apply bg-ink text-paper;
+    @apply bg-brand text-white;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -44,7 +44,7 @@
     @apply inline-flex min-h-11 cursor-pointer select-none items-center justify-center gap-2 rounded-md border border-field bg-white px-3.5 text-sm font-medium text-neutral-700;
   }
   .chip:has(:checked) {
-    @apply border-ink bg-ink text-paper;
+    @apply border-brand bg-brand text-white;
   }
   .chip:has(:focus-visible) {
     outline: 2px solid theme('colors.ink');
@@ -57,7 +57,7 @@
     inset: 0 0 auto;
     z-index: 60;
     height: 4px;
-    background: theme('colors.accent.500');
+    background: theme('colors.brand.DEFAULT');
     transform-origin: left;
     animation: link-opening 8s cubic-bezier(0.1, 0.7, 0.2, 1) 120ms both;
   }

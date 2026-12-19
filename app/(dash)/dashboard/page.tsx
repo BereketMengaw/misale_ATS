@@ -1,5 +1,8 @@
 import { requireOperator } from '@/lib/auth/operator'
 import Link from '@/components/link'
+import { loadOverview } from '@/lib/dashboard/overview'
+import { formatEtb } from '@/lib/money/commission'
+import { NumberCard, Overview } from '@/components/today/overview'
 import { loadToday, type Decision, type Sendable } from '@/lib/dashboard/today'
 import { addisToday } from '@/lib/plan/week'
 import { smsCost } from '@/lib/messaging/sms'
@@ -56,7 +59,7 @@ const groupOf = (i: Item): GroupKey =>
   i.type === 'send' ? 'send' : GROUP_OF[i.decision.kind]
 
 /**
- * The daily desk. One thing is at the top, in the dark card, with the only
+ * The daily desk. One thing is at the top, in the green card, with the only
  * orange button on the page. Do it, and the next one takes its place.
  *
  * Bot health and the raw message log moved to Settings — they are how you
@@ -64,7 +67,8 @@ const groupOf = (i: Item): GroupKey =>
  */
 export default async function TodayPage() {
   await requireOperator()
-  const { sendables, decisions, running, problems } = await loadToday()
+  const [{ sendables, decisions, running, problems }, overview] = await Promise.all([loadToday(), loadOverview()])
+  const thisMonth = overview.commission?.at(-1)
 
   const all: Item[] = [
     ...sendables.map((m): Item => ({ type: 'send', key: `send-${m.id}`, message: m })),
@@ -75,13 +79,23 @@ export default async function TodayPage() {
   const next = first?.items[0]
 
   return (
-    <PageShell width="narrow">
+    <PageShell>
       <PageHeader
         title="Today"
         subtitle={`${dayLabel(addisToday())} · ${
           all.length === 0 ? 'nothing is waiting' : all.length === 1 ? '1 thing needs you' : `${all.length} things need you`
         }`}
       />
+
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+        <NumberCard
+          href="/dashboard/money?tab=month" label="Commission this month" colour="violet" icon="trend"
+          value={thisMonth ? `${formatEtb(thisMonth.cents)} ETB` : 'Not known'}
+        />
+        <NumberCard href="/dashboard/people" label="Tutors in the pool" colour="sky" icon="tutors" value={running.poolSize.toLocaleString('en-US')} />
+        <NumberCard href="/dashboard/jobs" label="Live jobs" colour="peach" icon="job" value={String(running.liveJobs)} />
+        <NumberCard href="/dashboard/jobs?phase=filled" label="Placements running" colour="mint" icon="placed" value={String(running.placements)} />
+      </div>
 
       <div className="grid grid-cols-3 gap-2 sm:gap-3">
         <Quick href="/dashboard/leads/new" icon="phone">New call</Quick>
@@ -135,16 +149,11 @@ export default async function TodayPage() {
         </Card>
       )}
 
-      <p className="text-sm text-neutral-600">
-        <Link href="/dashboard/plan" className="inline-flex min-h-11 items-center font-semibold text-ink underline underline-offset-4">
-          See the whole week
-        </Link>
-        <span className="block">
-          {running.liveJobs} job{running.liveJobs === 1 ? '' : 's'} live · {running.poolSize} tutor
-          {running.poolSize === 1 ? '' : 's'} in the pool · {running.placements} placement
-          {running.placements === 1 ? '' : 's'} running
-        </span>
-      </p>
+      <Link href="/dashboard/plan" className="inline-flex min-h-11 items-center text-sm font-semibold underline underline-offset-4">
+        See the whole week
+      </Link>
+
+      <Overview data={overview} />
     </PageShell>
   )
 }
@@ -153,7 +162,7 @@ function Quick({ href, icon, children }: { href: string; icon: IconName; childre
   return (
     <Link
       href={href}
-      className="flex min-h-[4.25rem] flex-col items-center justify-center gap-1 rounded-xl border border-field bg-white px-2 text-center text-sm font-semibold hover:bg-neutral-100 sm:min-h-14 sm:flex-row sm:gap-2"
+      className="flex min-h-[4.25rem] flex-col items-center justify-center gap-1 rounded-xl border border-neutral-200 bg-white px-2 text-center text-sm font-semibold hover:border-green-200 hover:bg-green-50 sm:min-h-14 sm:flex-row sm:gap-2"
     >
       <Icon name={icon} />
       {children}
@@ -215,7 +224,7 @@ function ItemRow({ item }: { item: Item }) {
 
 /** What he should read before tapping: the terms, or the tutor's own words. */
 function Extra({ decision: d, dark = false }: { decision: Decision; dark?: boolean }) {
-  const strong = dark ? 'font-semibold text-paper' : 'font-semibold text-ink'
+  const strong = dark ? 'font-semibold text-white' : 'font-semibold text-ink'
   const box = `mt-1 text-sm ${dark ? 'text-neutral-200' : 'text-neutral-600'}`
   if (d.kind === 'present' || (d.kind === 'nobody-said-yes' && d.size > 0)) {
     return <p className={box}><span className={strong}>They will be told:</span> {d.terms}</p>
@@ -297,7 +306,7 @@ function QuitActions({ decision: d, next }: { decision: Extract<Decision, { kind
     <div className={`space-y-3 ${next ? 'rounded-md bg-white p-4 text-ink' : ''}`}>
       {d.placementId !== null && !d.ended && (
         <details className="group rounded-md border border-neutral-300 bg-white">
-          <summary className={`flex min-h-11 cursor-pointer items-center rounded-md px-3 text-sm font-semibold ${next ? 'bg-accent group-open:bg-white' : ''}`}>End placement</summary>
+          <summary className={`flex min-h-11 cursor-pointer items-center rounded-md px-3 text-sm font-semibold ${next ? 'bg-accent-500 group-open:bg-white' : ''}`}>End placement</summary>
           <div className="border-t border-neutral-200 p-3">
             <EndPlacementForm placementId={d.placementId} today={addisToday()} variant={next ? 'next' : 'primary'} />
           </div>

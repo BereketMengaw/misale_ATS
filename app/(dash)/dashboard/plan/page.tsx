@@ -72,7 +72,7 @@ export default async function PlanPage({ searchParams }: { searchParams: Promise
             <li key={d.date}>
               <h2 className={`mb-1.5 flex items-center gap-2 font-bold ${d.date < plan.today ? 'text-neutral-500' : ''}`}>
                 {dayLabel(d.date)}
-                {isToday && <span className="rounded-full bg-ink px-2.5 py-0.5 text-xs text-paper">Today</span>}
+                {isToday && <span className="rounded-full bg-brand px-2.5 py-0.5 text-xs text-white">Today</span>}
                 {empty && <span className="text-sm font-normal text-neutral-500">Nothing planned</span>}
               </h2>
               {!empty && (

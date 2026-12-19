@@ -108,7 +108,7 @@ export function Tabs({ items, label }: {
               href={t.href}
               aria-current={t.active ? 'page' : undefined}
               className={`flex min-h-11 items-center gap-2 whitespace-nowrap rounded-full border px-4 text-sm font-semibold transition-colors sm:min-h-10 ${
-                t.active ? 'border-ink bg-ink text-paper' : 'border-neutral-300 bg-white text-neutral-600 hover:bg-neutral-100'
+                t.active ? 'border-brand bg-brand text-white' : 'border-neutral-300 bg-white text-neutral-600 hover:bg-neutral-100'
               }`}
             >
               {t.label}

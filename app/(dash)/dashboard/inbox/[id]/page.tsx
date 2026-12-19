@@ -122,7 +122,7 @@ const SIDE = {
   },
   operator: {
     row: 'items-end flex-row-reverse',
-    bubble: 'bg-ink text-paper',
+    bubble: 'bg-brand text-white',
     who: 'You',
   },
 } as const

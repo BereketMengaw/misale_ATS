@@ -23,7 +23,7 @@ export function CallBackForm({ leadId, today, current }: { leadId: number; today
         {quick.map(([label, n]) => (
           <button
             key={n} type="button" aria-pressed={day === addDays(today, n)} onClick={() => setDay(addDays(today, n))}
-            className={`chip ${day === addDays(today, n) ? '!border-ink !bg-ink !text-paper' : ''}`}
+            className={`chip ${day === addDays(today, n) ? '!border-brand !bg-brand !text-white' : ''}`}
           >
             {label}
           </button>

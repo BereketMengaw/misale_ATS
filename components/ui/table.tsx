@@ -21,7 +21,7 @@ export function Th({
   return (
     <th
       scope="col"
-      className={`whitespace-nowrap py-2 pr-3 text-xs font-semibold text-neutral-500 ${
+      className={`whitespace-nowrap bg-green-100 px-3 py-2.5 text-xs font-bold text-ink first:rounded-l-md last:rounded-r-md ${
         align === 'right' ? 'text-right' : 'text-left'
       }`}
     >
@@ -47,7 +47,7 @@ export function Td({
 }) {
   return (
     <td
-      className={`flex items-baseline justify-between gap-4 py-1 lg:table-cell lg:py-2.5 lg:pr-3 ${
+      className={`flex items-baseline justify-between gap-4 py-1 lg:table-cell lg:px-3 lg:py-3 ${
         align === 'right' ? 'tabular-nums lg:text-right' : ''
       } ${lead ? 'pb-1 text-base font-semibold lg:text-sm' : ''} ${className}`}
     >
@@ -60,7 +60,7 @@ export function Td({
 export function Thead({ children }: { children: React.ReactNode }) {
   return (
     <thead className="hidden lg:table-header-group">
-      <tr className="border-b border-neutral-200">{children}</tr>
+      <tr>{children}</tr>
     </thead>
   )
 }
