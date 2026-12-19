@@ -1,3 +1,4 @@
+import { requireOperator } from '@/lib/auth/operator'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 
 /**
@@ -19,6 +20,7 @@ export type Discovered = {
 type LogRow = { payload: unknown; created_at: string }
 
 export async function discoveredChats(): Promise<Discovered[]> {
+  await requireOperator()
   const { data } = await supabaseAdmin()
     .from('message_log')
     .select('payload, created_at')
@@ -26,6 +28,7 @@ export async function discoveredChats(): Promise<Discovered[]> {
     .order('created_at', { ascending: false })
     .limit(200)
     .returns<LogRow[]>()
+    .throwOnError()
 
   const found = new Map<number, Discovered>()
 

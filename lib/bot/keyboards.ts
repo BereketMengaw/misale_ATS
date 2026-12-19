@@ -87,3 +87,8 @@ export function openJobsKeyboard(jobs: OpenJob[]): InlineKeyboard {
   }
   return kb.text(copy.buttons.backToMenu, 'menu:main')
 }
+
+/** The one button under a flyer worker's school. It stays, so a rejected photo can be sent again. */
+export function flyerDoneKeyboard(assignmentId: number): InlineKeyboard {
+  return new InlineKeyboard().text(copy.flyer.done, `fly:${assignmentId}`)
+}

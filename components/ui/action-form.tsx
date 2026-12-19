@@ -1,6 +1,6 @@
 'use client'
 
-import { useActionState } from 'react'
+import { FormMessage, useKeptForm } from './form'
 
 export type ActionState = { error?: string; ok?: string }
 
@@ -23,20 +23,15 @@ export function ActionForm({
   children: React.ReactNode
   className?: string
 }) {
-  const [state, formAction] = useActionState(action, {} as ActionState)
+  const { state, form } = useKeptForm(action, {} as ActionState)
 
   return (
-    <form action={formAction} className={className}>
+    <form {...form} className={className}>
       {Object.entries(fields).map(([name, value]) => (
         <input key={name} type="hidden" name={name} value={value} />
       ))}
       {children}
-      {state.error && (
-        <p role="alert" className="mt-1 text-xs text-red-600">
-          {state.error}
-        </p>
-      )}
-      {state.ok && <p className="mt-1 text-xs text-green-700">{state.ok}</p>}
+      <FormMessage state={state} className="mt-2" />
     </form>
   )
 }

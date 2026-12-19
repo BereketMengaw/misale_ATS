@@ -6,22 +6,30 @@
  * automatically and free — and Amharic stops costing 70 characters a segment,
  * because Telegram has no segments.
  *
- *   t.me/<bot>?start=parent_<clientId>
+ *   t.me/<bot>?start=parent_<token>
+ *
+ * The token is random. It used to be the client's id, and anybody who typed a
+ * number received that family's bills. Those links no longer work.
  */
 
-export function parentPayload(clientId: number): string {
-  return `parent_${clientId}`
+export function parentPayload(token: string): string {
+  return `parent_${token}`
 }
 
-export function parentConnectLink(botUsername: string, clientId: number): string {
-  return `https://t.me/${botUsername.replace(/^@/, '')}?start=${parentPayload(clientId)}`
+export function parentConnectLink(botUsername: string, token: string): string {
+  return `https://t.me/${botUsername.replace(/^@/, '')}?start=${parentPayload(token)}`
+}
+
+/** A parent's link, good or bad. A bad one still gets an answer in Amharic. */
+export function isParentPayload(payload: string | undefined | null): boolean {
+  return Boolean(payload?.trim().startsWith('parent_'))
 }
 
 /** Reads what /start hands back. Null for anything unrecognised. */
-export function parseParentPayload(payload: string | undefined | null): number | null {
+export function parseParentPayload(payload: string | undefined | null): string | null {
   if (!payload) return null
-  const match = /^parent_(\d+)$/.exec(payload.trim())
-  return match ? Number(match[1]) : null
+  const match = /^parent_([0-9a-f]{48})$/.exec(payload.trim())
+  return match ? match[1] : null
 }
 
 /**
@@ -47,4 +55,24 @@ export function parseAdminPayload(payload: string | undefined | null): string | 
   const match = /^admin_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
     .exec(payload.trim())
   return match ? match[1].toLowerCase() : null
+}
+
+/**
+ * A flyer worker's one-time link, shared by the operator.
+ *
+ * The token is random rather than the worker's id: whoever opens the link is
+ * who gets the work and the pay, so it must not be possible to guess one.
+ */
+export function flyerPayload(token: string): string {
+  return `flyer_${token}`
+}
+
+export function flyerConnectLink(botUsername: string, token: string): string {
+  return `https://t.me/${botUsername.replace(/^@/, '')}?start=${flyerPayload(token)}`
+}
+
+export function parseFlyerPayload(payload: string | undefined | null): string | null {
+  if (!payload) return null
+  const match = /^flyer_([0-9a-f]{48})$/.exec(payload.trim())
+  return match ? match[1] : null
 }

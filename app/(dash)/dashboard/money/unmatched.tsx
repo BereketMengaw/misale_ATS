@@ -1,6 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { formatEtb } from '@/lib/money/commission'
-import { EmptyState } from '@/components/ui'
+import { EmptyState, LoadError } from '@/components/ui'
 import { Button } from '@/components/ui/button'
 import { inputClass } from '@/components/ui/styles'
 import { attachToInvoice, attachToPrepayment, dismiss } from './actions'
@@ -15,7 +15,7 @@ import { attachToInvoice, attachToPrepayment, dismiss } from './actions'
 export async function Unmatched() {
   const db = supabaseAdmin()
 
-  const [{ data: payments }, { data: open }, { data: owing }] = await Promise.all([
+  const [{ data: payments, error }, { data: open, error: openError }, { data: owing, error: owingError }] = await Promise.all([
     db
       .from('payments')
       .select('*')
@@ -40,6 +40,10 @@ export async function Unmatched() {
       .order('due_on', { ascending: true }),
   ])
 
+  if (error) return <LoadError what="the payments that arrived" />
+  // Half the choices would make the wrong one look like the only one.
+  if (openError || owingError) return <LoadError what="the invoices and pre-payments to match" />
+
   const rows = payments ?? []
   if (rows.length === 0) {
     return <EmptyState>Nothing unmatched. Every payment that arrived found what it was for.</EmptyState>
@@ -58,7 +62,7 @@ export async function Unmatched() {
         {rows.map((p) => (
           <li key={p.id} className="rounded-md border border-red-200 bg-red-50 p-3">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <p className="text-sm font-medium tabular-nums">
+              <p className="text-sm font-semibold tabular-nums">
                 {p.amount_cents ? `${formatEtb(Number(p.amount_cents))} ETB` : 'amount unknown'}
                 {p.payer && <span className="ml-2 font-normal text-neutral-600">from {p.payer}</span>}
               </p>
@@ -67,7 +71,7 @@ export async function Unmatched() {
               </span>
             </div>
 
-            <p className="mt-1 line-clamp-2 text-xs text-neutral-500">{p.raw_body}</p>
+            <p className="mt-1 line-clamp-2 break-words text-xs text-neutral-500">{p.raw_body}</p>
             {p.receipt_url && (
               <a href={p.receipt_url} target="_blank" rel="noreferrer" className="text-xs text-blue-700 underline underline-offset-2">
                 Open the bank receipt ↗
@@ -76,12 +80,12 @@ export async function Unmatched() {
 
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {invoices.length > 0 ? (
-                <form action={attachToInvoice} className="flex flex-wrap items-center gap-2">
+                <form action={attachToInvoice} className="flex w-full flex-wrap items-center gap-2 lg:w-auto">
                   <input type="hidden" name="paymentId" value={p.id} />
                   <select
                     name="invoiceId"
                     aria-label="Invoice to attach this payment to"
-                    className={`${inputClass} w-auto py-1 text-xs`}
+                    className={`${inputClass} lg:!w-auto`}
                     defaultValue={
                       invoices.find((i) => Number(i.gross_cents) === Number(p.amount_cents))?.id ?? invoices[0].id
                     }
@@ -104,12 +108,12 @@ export async function Unmatched() {
               )}
 
               {prepayments.length > 0 && (
-                <form action={attachToPrepayment} className="flex flex-wrap items-center gap-2">
+                <form action={attachToPrepayment} className="flex w-full flex-wrap items-center gap-2 lg:w-auto">
                   <input type="hidden" name="paymentId" value={p.id} />
                   <select
                     name="prepaymentId"
                     aria-label="Tutor pre-payment to attach this payment to"
-                    className={`${inputClass} w-auto py-1 text-xs`}
+                    className={`${inputClass} lg:!w-auto`}
                     defaultValue={
                       prepayments.find((r) => Number(r.amount_cents) === Number(p.amount_cents))?.id ??
                       prepayments[0].id

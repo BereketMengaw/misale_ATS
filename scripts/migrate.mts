@@ -31,7 +31,9 @@ const dry = process.argv.includes('--dry')
 const dir = join(process.cwd(), 'supabase/migrations')
 const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()
 
-const client = new pg.Client({ connectionString: url, ssl: { rejectUnauthorized: false } })
+// A local Postgres does not offer SSL.
+const local = ['127.0.0.1', 'localhost'].includes(new URL(url).hostname)
+const client = new pg.Client({ connectionString: url, ssl: local ? false : { rejectUnauthorized: false } })
 await client.connect()
 
 // The ledger of what has run. Created here rather than in a migration, since
@@ -77,6 +79,9 @@ for (const file of pending) {
   process.stdout.write(`\n${file} … `)
   try {
     await client.query('begin')
+    // A table change waits for whoever is using the table, and everybody after
+    // it waits too, so the bot and the dashboard would hang. Give up instead.
+    await client.query("set local lock_timeout = '5s'")
     await client.query(sql)
     await client.query('insert into schema_migrations (filename) values ($1)', [file])
     await client.query('commit')

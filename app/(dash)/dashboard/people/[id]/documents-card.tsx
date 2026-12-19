@@ -85,14 +85,14 @@ export function DocumentsCard({
                 {d.check && (
                   <p
                     className={`text-xs ${
-                      needsAttention(d.check.verdict) ? 'text-amber-800' : 'text-neutral-400'
+                      needsAttention(d.check.verdict) ? 'text-amber-800' : 'text-neutral-500'
                     }`}
                   >
                     {verdictLine(d.check)}
                   </p>
                 )}
                 {!d.check && !d.readable && (
-                  <p className="text-xs text-neutral-400">A Word document — open it yourself.</p>
+                  <p className="text-xs text-neutral-500">A Word document — open it yourself.</p>
                 )}
               </div>
               {d.check && <Badge tone={TONE[d.check.verdict]}>{LABEL[d.check.verdict]}</Badge>}
@@ -118,14 +118,14 @@ export function DocumentsCard({
               profile with fifteen scans is not fifteen model calls, and an
               operator who cannot see the number would not know it applied. */}
           {unchecked > MAX_DOCUMENTS_PER_CHECK && (
-            <span className="text-xs text-neutral-400">
+            <span className="text-xs text-neutral-500">
               {unchecked} unchecked — {MAX_DOCUMENTS_PER_CHECK} at a time.
             </span>
           )}
         </div>
       )}
 
-      <p className="mt-3 text-xs text-neutral-400">
+      <p className="mt-3 text-xs text-neutral-500">
         This reads what a document says and compares it with what they answered. It cannot tell a
         forged certificate from a real one, and nothing here is applied to the profile.
       </p>

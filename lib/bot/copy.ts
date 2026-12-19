@@ -400,6 +400,50 @@ export const copy = {
       'You have no placement yet, so there is nothing to pay you for — but you can set your account now and it will be there when there is.',
   },
 
+  /**
+   * Flyer workers: a different job from tutoring, in the same bot. Each message
+   * says what happens next, because nobody will answer if they ask.
+   */
+  flyer: {
+    /** Not under `buttons`: the answerer may only name buttons a tutor can see. */
+    done: 'Done, send photo',
+    linked: (name: string) =>
+      `Hello ${name}. Your phone is linked. Your schools will come here as messages, with a map and a date.`,
+    alreadyLinked: 'Your phone is already linked. Your schools will come here as messages.',
+    linkRefused: 'This link does not work. It is wrong, or somebody else has already used it.',
+    work: (w: {
+      school: string
+      area: string
+      mapUrl: string
+      flyers: number
+      date: string
+      pay: string
+    }) =>
+      [
+        `School: ${w.school}`,
+        `Area: ${w.area}`,
+        `Map: ${w.mapUrl}`,
+        '',
+        `Flyers: ${w.flyers}`,
+        `Date: ${w.date}`,
+        `Pay: ${w.pay} ETB`,
+        '',
+        'When you finish, tap the button and send one photo of the flyers at the school.',
+      ].join('\n'),
+    askPhoto: (school: string) => `Send one photo of the flyers at ${school}.`,
+    photoOnly: 'Please send a photo.',
+    tooBig: 'That photo is too big. Send one under 10 MB.',
+    failed: 'The photo did not save. Please send it again.',
+    received: (school: string) =>
+      `Photo received for ${school}. You will get a message here when it is checked.`,
+    alreadyReceived: 'The photo for this school is already in.',
+    alreadyApproved: 'This school is already approved.',
+    notYours: 'This school is not on your list.',
+    approved: (school: string, pay: string) => `${school} is approved. ${pay} ETB is added to your pay.`,
+    rejected: (school: string, reason: string) =>
+      `The photo for ${school} was not accepted. ${reason}\n\nTap the button and send a new photo.`,
+  },
+
   buttons: {
     openJobs: 'Open jobs',
     register: 'Register as a tutor',

@@ -1,6 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
+import { currentOperator, NOT_OPERATOR } from '@/lib/auth/operator'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { checkAccount, checkBankName, PAYOUT_PROVIDERS } from '@/lib/candidates/payout-details'
 import {
@@ -23,6 +24,7 @@ export async function saveDestination(
   _prev: DestinationState,
   formData: FormData,
 ): Promise<DestinationState> {
+  if (!(await currentOperator())) return NOT_OPERATOR
   const candidateId = Number(formData.get('candidateId'))
   const provider = String(formData.get('provider') ?? '')
   const name = String(formData.get('payoutName') ?? '').trim()
@@ -66,6 +68,7 @@ export async function saveDestination(
       payout_set_at: new Date().toISOString(),
     })
     .eq('id', candidateId)
+    .throwOnError()
 
   revalidatePath(`/dashboard/people/${candidateId}`)
   revalidatePath('/dashboard/money')
@@ -87,6 +90,7 @@ export async function saveDestination(
  * operator editing a profile, which he can already do.
  */
 export async function readCv(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  if (!(await currentOperator())) return NOT_OPERATOR
   const candidateId = Number(formData.get('candidateId'))
   if (!candidateId) return { error: 'No tutor.' }
 
@@ -125,6 +129,7 @@ export async function readCv(_prev: ActionState, formData: FormData): Promise<Ac
  * `candidates.education` stays their own answer either way.
  */
 export async function checkDocuments(_prev: ActionState, formData: FormData): Promise<ActionState> {
+  if (!(await currentOperator())) return NOT_OPERATOR
   const candidateId = Number(formData.get('candidateId'))
   if (!candidateId) return { error: 'No tutor.' }
 

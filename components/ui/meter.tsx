@@ -30,10 +30,10 @@ export function Stat({
 }) {
   const colour = tone === 'good' ? 'text-green-800' : tone === 'warn' ? 'text-amber-700' : ''
   return (
-    <div className="rounded-md border border-neutral-200 bg-white p-4">
-      <p className="text-xs uppercase tracking-wide text-neutral-400">{label}</p>
-      <p className={`mt-1 text-xl font-semibold tabular-nums ${colour}`}>{value}</p>
-      {sub && <p className="text-xs text-neutral-400">{sub}</p>}
+    <div className="rounded-xl border border-neutral-200 bg-white p-4">
+      <p className="text-xs font-semibold text-neutral-500">{label}</p>
+      <p className={`mt-1 font-display text-2xl font-bold tabular-nums ${colour}`}>{value}</p>
+      {sub && <p className="text-xs text-neutral-500">{sub}</p>}
     </div>
   )
 }

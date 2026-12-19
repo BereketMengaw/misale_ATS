@@ -1,22 +1,24 @@
 import { describe, expect, it } from 'vitest'
 import {
-  adminConnectLink, adminPayload, parentConnectLink, parentPayload,
+  adminConnectLink, adminPayload, isParentPayload, parentConnectLink, parentPayload,
   parseAdminPayload, parseParentPayload,
 } from '@/lib/messaging/connect'
 import { parseApplyPayload } from '@/lib/jobs/apply-link'
 import { parentBotCopy } from '@/lib/messaging/parent-bot'
 
+const token = 'a1b2c3d4'.repeat(6)
+
 describe('the parent connect link', () => {
   it('builds a link a parent can tap once', () => {
-    expect(parentConnectLink('misaletutoragentbot', 7))
-      .toBe('https://t.me/misaletutoragentbot?start=parent_7')
-    expect(parentConnectLink('@misaletutoragentbot', 7))
-      .toBe('https://t.me/misaletutoragentbot?start=parent_7')
+    expect(parentConnectLink('misaletutoragentbot', token))
+      .toBe(`https://t.me/misaletutoragentbot?start=parent_${token}`)
+    expect(parentConnectLink('@misaletutoragentbot', token))
+      .toBe(`https://t.me/misaletutoragentbot?start=parent_${token}`)
   })
 
   it('round-trips', () => {
-    for (const id of [1, 7, 999999]) {
-      expect(parseParentPayload(parentPayload(id))).toBe(id)
+    for (const t of [token, '0'.repeat(48), 'f'.repeat(48)]) {
+      expect(parseParentPayload(parentPayload(t))).toBe(t)
     }
   })
 
@@ -26,14 +28,26 @@ describe('the parent connect link', () => {
     }
   })
 
+  // A client's id was the link once, so anybody could type one in.
+  it('no longer reads a client id, but still knows it was a parent', () => {
+    for (const old of ['parent_7', 'parent_999999', `parent_${token}0`, `parent_${token.slice(1)}`]) {
+      expect(parseParentPayload(old), old).toBeNull()
+      expect(isParentPayload(old), old).toBe(true)
+    }
+    for (const other of ['job_7_1', adminPayload('x'), 'parents_1', '', undefined, null]) {
+      expect(isParentPayload(other), String(other)).toBe(false)
+    }
+  })
+
   // The two deep links share one /start handler, so they must never collide.
   it('cannot be confused with a tutor apply link', () => {
     expect(parseApplyPayload('parent_7')).toBeNull()
+    expect(parseApplyPayload(parentPayload(token))).toBeNull()
     expect(parseParentPayload('job_7_1')).toBeNull()
   })
 
-  it('fits Telegram\'s 64-character start payload at any real id', () => {
-    expect(parentPayload(2_000_000_000).length).toBeLessThanOrEqual(64)
+  it('fits Telegram\'s 64-character start payload', () => {
+    expect(parentPayload(token).length).toBeLessThanOrEqual(64)
   })
 })
 

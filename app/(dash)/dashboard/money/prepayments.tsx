@@ -1,3 +1,4 @@
+import { dayLabel } from '@/components/day'
 import { formatEtb } from '@/lib/money/commission'
 import {
   daysUntilDue, prepaymentStage, prepaymentTotals, type CountablePrepayment,
@@ -71,7 +72,7 @@ export function Prepayments({
           No account is configured, so nobody can be asked for this money — a message that requests
           a payment without saying where to send it is what forced the old &ldquo;call us for
           detail&rdquo;. Add one under{' '}
-          <a href="/dashboard/settings" className="font-medium underline">
+          <a href="/dashboard/settings" className="font-semibold underline">
             Settings → Payment details
           </a>
           .
@@ -95,7 +96,7 @@ export function Prepayments({
           <Th>Paid into</Th>
           <Th align="right">Do</Th>
         </Thead>
-        <tbody>
+        <tbody className="block lg:table-row-group">
           {rows.map((r, i) => {
             const tutor = r.candidates as {
               full_name: string | null
@@ -112,20 +113,20 @@ export function Prepayments({
 
             return (
               <Tr key={r.id}>
-                <Td>
+                <Td lead>
                   {tutor?.full_name ?? '—'}
                   {placement?.job_posts?.subject && (
-                    <span className="ml-2 text-xs text-neutral-400">
+                    <span className="ml-2 text-xs text-neutral-500">
                       {placement.job_posts.subject}
                     </span>
                   )}
                 </Td>
-                <Td className="font-mono text-xs text-neutral-500">{r.reference}</Td>
-                <Td align="right" className="font-medium">{formatEtb(Number(r.amount_cents))}</Td>
-                <Td className={`text-xs ${stage === 'overdue' ? 'text-red-700' : 'text-neutral-500'}`}>
-                  {r.due_on}
+                <Td label="Reference" className="font-mono text-xs text-neutral-600">{r.reference}</Td>
+                <Td align="right" label="Owed" className="font-bold">{formatEtb(Number(r.amount_cents))}</Td>
+                <Td label="Due" className={`${stage === 'overdue' ? 'text-red-700' : 'text-neutral-500'}`}>
+                  {dayLabel(r.due_on)}
                   {open && (
-                    <span className="block text-neutral-400">
+                    <span className="block text-neutral-500">
                       {days < 0
                         ? `${Math.abs(days)}d late`
                         : days === 0
@@ -134,13 +135,13 @@ export function Prepayments({
                     </span>
                   )}
                 </Td>
-                <Td>
+                <Td label="Status">
                   <Badge tone={status.tone}>{status.label}</Badge>
                 </Td>
                 {/* Their payout destination, here rather than only on Payouts:
                     a tutor being chased for money is the same tutor who will be
                     owed some, and a blank here is the thing that blocks it. */}
-                <Td className="text-xs">
+                <Td label="Paid into">
                   {tutor?.payout_account ? (
                     <span className="text-neutral-500">
                       {destinationLabel(tutor.payout_provider as PayoutProvider, tutor.payout_bank)}{' '}
@@ -152,9 +153,9 @@ export function Prepayments({
                 </Td>
                 <Td align="right">
                   {!open ? (
-                    <span className="text-xs text-neutral-400">—</span>
+                    <span className="hidden text-neutral-500 lg:inline">—</span>
                   ) : (
-                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    <div className="flex flex-wrap items-center gap-2 pt-1 lg:justify-end lg:pt-0">
                       {canAsk && (
                         <form action={askPrepayment}>
                           <input type="hidden" name="prepaymentId" value={r.id} />
@@ -199,13 +200,13 @@ export function Prepayments({
       <dl className="flex flex-wrap items-center gap-x-6 gap-y-1 border-t border-neutral-100 pt-3 text-sm">
         <div className="flex gap-2">
           <dt className="text-neutral-500">Outstanding</dt>
-          <dd className="font-medium tabular-nums">{formatEtb(t.outstandingCents)} ETB</dd>
+          <dd className="font-semibold tabular-nums">{formatEtb(t.outstandingCents)} ETB</dd>
         </div>
         <div className="flex gap-2">
           <dt className="text-neutral-500">Collected</dt>
-          <dd className="font-medium tabular-nums text-green-800">{formatEtb(t.collectedCents)} ETB</dd>
+          <dd className="font-semibold tabular-nums text-green-800">{formatEtb(t.collectedCents)} ETB</dd>
         </div>
-        <div className="ml-auto text-xs text-neutral-400">
+        <div className="ml-auto text-xs text-neutral-500">
           {t.paid} paid · {t.due} asked · {t.overdue} late · {t.awaitingDetails} not asked
           {t.waived > 0 && ` · ${t.waived} waived`}
         </div>

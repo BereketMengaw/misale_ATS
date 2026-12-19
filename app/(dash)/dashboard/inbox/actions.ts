@@ -1,7 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { supabaseServer } from '@/lib/supabase/server'
+import { currentOperator, NOT_OPERATOR } from '@/lib/auth/operator'
 import { sendManual } from '@/lib/conversations/service'
 import type { ActionState } from '@/components/ui'
 
@@ -15,6 +15,9 @@ export async function sendManualMessage(
   _prev: ActionState,
   formData: FormData,
 ): Promise<ActionState> {
+  const operator = await currentOperator()
+  if (!operator) return NOT_OPERATOR
+
   const telegramId = Number(formData.get('telegramId'))
   const text = String(formData.get('text') ?? '')
 
@@ -22,13 +25,7 @@ export async function sendManualMessage(
     return { error: 'That thread has no Telegram account behind it.' }
   }
 
-  const supabase = await supabaseServer()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return { error: 'Log in again — that session has expired.' }
-
-  const result = await sendManual({ operatorId: user.id, telegramId, text })
+  const result = await sendManual({ operatorId: operator, telegramId, text })
   if (!result.ok) return { error: result.error }
 
   revalidatePath(`/dashboard/inbox/${telegramId}`)

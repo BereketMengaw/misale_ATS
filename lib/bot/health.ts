@@ -1,3 +1,4 @@
+import { requireOperator } from '@/lib/auth/operator'
 import { getBot } from './bot'
 
 export type BotHealth =
@@ -6,6 +7,7 @@ export type BotHealth =
 
 /** What the dashboard needs to tell the operator whether the bot is live. */
 export async function botHealth(): Promise<BotHealth> {
+  await requireOperator()
   try {
     const bot = await getBot()
     const info = await bot.api.getWebhookInfo()

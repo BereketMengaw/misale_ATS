@@ -19,7 +19,7 @@ export function CopyBox({ text, label = 'Copy post + link' }: { text: string; la
 
   return (
     <div className="mt-2">
-      <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-neutral-200 bg-neutral-50 p-3 text-xs">
+      <pre className="max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border border-neutral-200 bg-neutral-50 p-3 text-xs">
         {text}
       </pre>
       <button type="button" onClick={copy} className={`mt-2 ${buttonClass('secondary', 'sm')}`}>

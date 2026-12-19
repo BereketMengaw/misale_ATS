@@ -12,6 +12,7 @@ import {
   prepaymentDue, prepaymentOverdue, prepaymentReceived, prepaymentWaived,
 } from './messages'
 import { deriveSchedule, type Schedule } from '@/lib/placements/schedule'
+import { allRows } from '@/lib/supabase/rows'
 
 async function tell(chatId: number | null, text: string): Promise<boolean> {
   if (!chatId) return false
@@ -31,7 +32,7 @@ async function freshReference(): Promise<string | null> {
   const db = supabaseAdmin()
   for (let attempt = 0; attempt < 12; attempt++) {
     const code = generateReference('prepayment')
-    const { data } = await db.from('prepayments').select('id').eq('reference', code).maybeSingle()
+    const { data } = await db.from('prepayments').select('id').eq('reference', code).maybeSingle().throwOnError()
     if (!data) return code
   }
   return null
@@ -53,8 +54,8 @@ async function backfillSchedule(
   const db = supabaseAdmin()
 
   const [{ data: job }, { data: tutor }] = await Promise.all([
-    db.from('job_posts').select('days_per_week, hours_per_session').eq('id', jobPostId).maybeSingle(),
-    db.from('candidates').select('availability').eq('id', candidateId).maybeSingle(),
+    db.from('job_posts').select('days_per_week, hours_per_session').eq('id', jobPostId).maybeSingle().throwOnError(),
+    db.from('candidates').select('availability').eq('id', candidateId).maybeSingle().throwOnError(),
   ])
   if (!job) return null
 
@@ -66,7 +67,7 @@ async function backfillSchedule(
   })
   if (!derived.schedule) return null
 
-  await db.from('placements').update({ schedule: derived.schedule }).eq('id', placementId)
+  await db.from('placements').update({ schedule: derived.schedule }).eq('id', placementId).throwOnError()
   return derived.schedule
 }
 
@@ -90,6 +91,7 @@ export async function createPrepaymentForPlacement(placementId: number): Promise
     .select('id, candidate_id, job_post_id, rate_amount, rate_period, commission_percent, schedule, starts_on, created_at')
     .eq('id', placementId)
     .maybeSingle()
+    .throwOnError()
   if (!p) return { ok: false, reason: 'no such placement' }
 
   // A placement made before schedules were worked out at hire has none, and
@@ -102,6 +104,7 @@ export async function createPrepaymentForPlacement(placementId: number): Promise
 
   const { data: existing } = await db
     .from('prepayments').select('id').eq('placement_id', placementId).maybeSingle()
+    .throwOnError()
   if (existing) return { ok: true, prepaymentId: existing.id, created: false }
 
   // The obligation starts when they meet the family. A placement with no agreed
@@ -164,6 +167,7 @@ export async function createPrepaymentForPlacement(placementId: number): Promise
     if (error.code === '23505') {
       const { data: raced } = await db
         .from('prepayments').select('id').eq('placement_id', placementId).maybeSingle()
+        .throwOnError()
       if (raced) return { ok: true, prepaymentId: raced.id, created: false }
     }
     return { ok: false, reason: error.message }
@@ -193,21 +197,21 @@ export type RaiseResult = {
 export async function raiseMissingPrepayments(): Promise<RaiseResult> {
   const db = supabaseAdmin()
 
-  const { data: placements } = await db
-    .from('placements')
-    .select('id, candidates(full_name)')
-    .in('status', ['scheduled', 'active'])
-    .order('id')
-
-  const { data: existing } = await db.from('prepayments').select('placement_id')
-  const already = new Set((existing ?? []).map((r) => r.placement_id))
+  const [placements, existing] = await Promise.all([
+    allRows<{ id: number; candidates: { full_name: string | null } | null }>((from, to) =>
+      db.from('placements').select('id, candidates(full_name)')
+        .in('status', ['scheduled', 'active']).order('id').range(from, to)),
+    allRows<{ placement_id: number }>((from, to) =>
+      db.from('prepayments').select('placement_id').order('id').range(from, to)),
+  ])
+  const already = new Set(existing.map((r) => r.placement_id))
 
   const skipped: RaiseResult['skipped'] = []
   let created = 0
 
-  for (const p of placements ?? []) {
+  for (const p of placements) {
     if (already.has(p.id)) continue
-    const tutor = (p.candidates as unknown as { full_name: string | null } | null)?.full_name ?? `Placement ${p.id}`
+    const tutor = p.candidates?.full_name ?? `Placement ${p.id}`
 
     const result = await createPrepaymentForPlacement(p.id)
     if (!result.ok) {
@@ -237,6 +241,7 @@ export async function notifyPrepayment(prepaymentId: number, chase = false): Pro
     .select('id, amount_cents, reference, due_on, status, candidates(chat_id)')
     .eq('id', prepaymentId)
     .maybeSingle()
+    .throwOnError()
   if (!pre) return { ok: false, reason: 'no such pre-payment' }
   if (pre.status !== 'due') return { ok: false, reason: 'nothing owing' }
 
@@ -257,11 +262,12 @@ export async function notifyPrepayment(prepaymentId: number, chase = false): Pro
   if (!sent) return { ok: false, reason: 'could not reach this tutor on Telegram' }
 
   // Only a first successful send starts the clock the UI calls "late".
-  await db
+  const { error } = await db
     .from('prepayments')
     .update({ notified_at: new Date().toISOString() })
     .eq('id', prepaymentId)
     .is('notified_at', null)
+  if (error) return { ok: false, reason: `The tutor was asked, but it was not recorded: ${error.message}` }
 
   return { ok: true }
 }
@@ -278,9 +284,10 @@ export async function markPrepaymentPaid(
     .select('id, amount_cents, reference, status, note, candidates(chat_id)')
     .eq('id', prepaymentId)
     .maybeSingle()
+    .throwOnError()
   if (!pre || pre.status !== 'due') return false
 
-  await db
+  const { data: settled } = await db
     .from('prepayments')
     .update({
       status: 'paid',
@@ -288,6 +295,10 @@ export async function markPrepaymentPaid(
       note: by === 'sms' ? 'matched from a bank SMS' : 'marked by the operator',
     })
     .eq('id', prepaymentId)
+    .eq('status', 'due')
+    .select('id')
+    .throwOnError()
+  if (!settled.length) return false
 
   const chatId = (pre.candidates as unknown as { chat_id: number | null } | null)?.chat_id ?? null
   await tell(chatId, prepaymentReceived(Number(pre.amount_cents), pre.reference))
@@ -303,12 +314,17 @@ export async function waivePrepayment(prepaymentId: number, note: string | null)
     .select('id, amount_cents, status, candidates(chat_id)')
     .eq('id', prepaymentId)
     .maybeSingle()
+    .throwOnError()
   if (!pre || pre.status !== 'due') return false
 
-  await db
+  const { data: waived } = await db
     .from('prepayments')
     .update({ status: 'waived', waived_at: new Date().toISOString(), note })
     .eq('id', prepaymentId)
+    .eq('status', 'due')
+    .select('id')
+    .throwOnError()
+  if (!waived.length) return false
 
   const chatId = (pre.candidates as unknown as { chat_id: number | null } | null)?.chat_id ?? null
   await tell(chatId, prepaymentWaived(Number(pre.amount_cents)))
@@ -330,6 +346,7 @@ export async function attachPaymentToPrepayment(
       matched_at: new Date().toISOString(),
     })
     .eq('id', paymentId)
+    .throwOnError()
 
   await markPrepaymentPaid(prepaymentId, 'operator')
 }

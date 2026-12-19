@@ -1,3 +1,4 @@
+import { requireOperator } from '@/lib/auth/operator'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { LIVE_STATUSES, noticeTarget, placementLabel, type PlacementRow } from './target'
 
@@ -32,6 +33,9 @@ export type OpenNotice = {
   tutorName: string | null
   tutorPhone: string | null
   placementId: number | null
+  jobId: number | null
+  /** The placement has been ended. The notice stays until a new tutor is being found too. */
+  ended: boolean
   job: string | null
 }
 
@@ -44,10 +48,8 @@ async function livePlacements(candidateId: number): Promise<PlacementRow[]> {
     .in('status', LIVE_STATUSES as unknown as string[])
     .order('created_at', { ascending: false })
 
-  if (error) {
-    console.error('could not read placements for a quit notice', error)
-    return []
-  }
+  // Not "they have no placement". Both callers turn this into `failed`.
+  if (error) throw new Error(error.message)
 
   return (data ?? []).map((row) => {
     const job = row.job_posts as unknown as { subject?: string; grade?: string; area?: string } | null
@@ -87,6 +89,7 @@ async function insertNotice(
 async function candidateIdFor(telegramId: number): Promise<number | null> {
   const { data } = await supabaseAdmin()
     .from('candidates').select('id').eq('telegram_id', telegramId).maybeSingle()
+    .throwOnError()
   return (data?.id as number) ?? null
 }
 
@@ -148,20 +151,18 @@ export async function fileQuitNoticeFor(
 }
 
 export async function openQuitNotices(): Promise<OpenNotice[]> {
+  await requireOperator()
   const { data, error } = await supabaseAdmin()
     .from('quit_notices')
-    .select('id, message, created_at, placement_id, candidates(full_name, phone), placements(job_posts(subject, grade, area))')
+    .select('id, message, created_at, placement_id, candidates(full_name, phone), placements(status, job_post_id, job_posts(subject, grade, area))')
     .is('handled_at', null)
     .order('created_at', { ascending: false })
 
-  if (error) {
-    console.error('could not read quit notices', error)
-    return []
-  }
+  if (error) throw new Error(error.message)
 
   return (data ?? []).map((row) => {
     const candidate = row.candidates as unknown as { full_name?: string; phone?: string } | null
-    const placement = row.placements as unknown as { job_posts?: { subject?: string; grade?: string; area?: string } } | null
+    const placement = row.placements as unknown as { status?: string; job_post_id?: number; job_posts?: { subject?: string; grade?: string; area?: string } } | null
     const job = placement?.job_posts
     return {
       id: row.id as number,
@@ -170,6 +171,8 @@ export async function openQuitNotices(): Promise<OpenNotice[]> {
       tutorName: candidate?.full_name ?? null,
       tutorPhone: candidate?.phone ?? null,
       placementId: (row.placement_id as number) ?? null,
+      jobId: placement?.job_post_id ?? null,
+      ended: placement?.status === 'ended',
       job: job?.subject ? `${job.subject} · ${job.grade} · ${job.area}` : null,
     }
   })

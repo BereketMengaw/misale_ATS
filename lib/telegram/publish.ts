@@ -1,3 +1,4 @@
+import { requireOperator } from '@/lib/auth/operator'
 import { InlineKeyboard, GrammyError } from 'grammy'
 import { getBot } from '@/lib/bot/bot'
 import { supabaseAdmin } from '@/lib/supabase/admin'
@@ -76,7 +77,7 @@ export async function checkChannel(target: string): Promise<ChannelCheck> {
   }
 }
 
-type JobRow = { id: number; body: string }
+type JobRow = { id: number; body: string; status: string }
 type ChannelRow = { id: number; title: string; chat_id: number | null; kind: string }
 
 export type PublishOutcome = {
@@ -104,16 +105,19 @@ export async function publishJob(
 
   const { data: job } = await db
     .from('job_posts')
-    .select('id, body')
+    .select('id, body, status')
     .eq('id', jobId)
     .maybeSingle<JobRow>()
-  if (!job) return []
+    .throwOnError()
+  // A closed job has nobody to apply to.
+  if (!job || !['draft', 'open'].includes(job.status)) return []
 
   const { data: channels } = await db
     .from('channels')
     .select('id, title, chat_id, kind')
     .in('id', channelIds)
     .returns<ChannelRow[]>()
+    .throwOnError()
   if (!channels?.length) return []
 
   const bot = await getBot()
@@ -171,16 +175,40 @@ export async function publishJob(
       continue
     }
 
+    // Claimed before sending: two taps both see "not posted yet", and a job
+    // posted twice cannot be unposted. A claim left by a crash lapses.
+    const { data: claimed } = await db
+      .from('post_publications')
+      .update({ sending_at: new Date().toISOString() })
+      .eq('id', publication.id)
+      .is('message_id', null)
+      .or(`sending_at.is.null,sending_at.lt.${new Date(Date.now() - 120_000).toISOString()}`)
+      .select('id')
+      .throwOnError()
+    if (!claimed?.length) {
+      outcomes.push({
+        channelId: channel.id, channelTitle: channel.title, ok: true, method, detail: 'Already being posted.',
+      })
+      continue
+    }
+
     try {
       const url = applyLink(bot.botInfo.username, job.id, publication.id)
       const sent = await bot.api.sendMessage(channel.chat_id!, job.body, {
         reply_markup: applyButton(url),
       })
 
-      await db
+      const { error: saveError } = await db
         .from('post_publications')
         .update({ message_id: sent.message_id, posted_at: new Date().toISOString(), error: null })
         .eq('id', publication.id)
+      if (saveError) {
+        outcomes.push({
+          channelId: channel.id, channelTitle: channel.title, ok: false, method,
+          detail: 'Posted, but not recorded. Look at the channel before posting again.',
+        })
+        continue
+      }
 
       outcomes.push({
         channelId: channel.id,
@@ -192,14 +220,14 @@ export async function publishJob(
     } catch (err) {
       const detail =
         err instanceof GrammyError ? err.description : err instanceof Error ? err.message : String(err)
-      await db.from('post_publications').update({ error: detail }).eq('id', publication.id)
+      await db.from('post_publications').update({ error: detail, sending_at: null }).eq('id', publication.id)
       outcomes.push({ channelId: channel.id, channelTitle: channel.title, ok: false, method, detail })
     }
   }
 
   // A job is open once it is live anywhere.
   if (outcomes.some((o) => o.ok && o.method === 'bot')) {
-    await db.from('job_posts').update({ status: 'open' }).eq('id', jobId).eq('status', 'draft')
+    await db.from('job_posts').update({ status: 'open' }).eq('id', jobId).eq('status', 'draft').throwOnError()
   }
 
   return outcomes
@@ -207,6 +235,7 @@ export async function publishJob(
 
 /** The text the operator pastes into a channel the bot cannot post to. */
 export async function manualPackFor(publicationId: number): Promise<string | null> {
+  await requireOperator()
   const db = supabaseAdmin()
 
   const { data } = await db
@@ -214,6 +243,7 @@ export async function manualPackFor(publicationId: number): Promise<string | nul
     .select('id, job_post_id, job_posts(body)')
     .eq('id', publicationId)
     .maybeSingle()
+    .throwOnError()
 
   if (!data) return null
 

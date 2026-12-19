@@ -1,10 +1,10 @@
 'use client'
 
-import { ALL_SUBJECTS, DEFAULT_SUBJECTS } from '@/lib/candidates/options'
+import { ALL_SUBJECTS, DEFAULT_AREAS, DEFAULT_SUBJECTS } from '@/lib/candidates/options'
 
-import { useActionState } from 'react'
 import { createJob, type FormState } from '../actions'
 import { Button } from '@/components/ui/button'
+import { useKeptForm } from '@/components/ui/form'
 import { inputClass as input } from '@/components/ui/styles'
 
 function Field({
@@ -20,10 +20,10 @@ function Field({
 }) {
   return (
     <label className="block">
-      <span className="text-sm font-medium text-neutral-700">{label}</span>
-      {hint && <span className="ml-2 text-xs text-neutral-400">{hint}</span>}
+      <span className="text-sm font-semibold">{label}</span>
+      {hint && <span className="ml-2 text-xs text-neutral-500">{hint}</span>}
       <div className="mt-1">{children}</div>
-      {error && <p className="mt-1 text-xs text-red-600">{error}</p>}
+      {error && <p className="mt-1 text-sm font-semibold text-red-700" role="alert">{error}</p>}
     </label>
   )
 }
@@ -59,11 +59,11 @@ export function JobForm({
   submitLabel?: string
   pendingLabel?: string
 } = {}) {
-  const [state, action] = useActionState(serverAction, {} as FormState)
+  const { state, form } = useKeptForm(serverAction, {} as FormState)
   const e = state.errors ?? {}
 
   return (
-    <form action={action} className="space-y-4">
+    <form {...form} className="space-y-4">
       {initial && <input type="hidden" name="id" value={initial.id} />}
       {/*
         Grade leads, because that is what families hire on: a tutor takes
@@ -76,7 +76,8 @@ export function JobForm({
           <input name="grade" defaultValue={initial?.grade} className={input} placeholder="Grade 9" required />
         </Field>
         <Field label="Area" error={e.area}>
-          <input name="area" defaultValue={initial?.area} className={input} placeholder="Bole, Addis Ababa" required />
+          <input name="area" defaultValue={initial?.area} className={input} placeholder="Bole" list="job-areas" required />
+          <datalist id="job-areas">{DEFAULT_AREAS.map((a) => <option key={a} value={a} />)}</datalist>
         </Field>
       </div>
 
@@ -100,7 +101,7 @@ export function JobForm({
         <Field label="Days per week" error={e.daysPerWeek}>
           <input name="daysPerWeek" type="number" min={1} max={7} defaultValue={initial?.daysPerWeek ?? 3} className={input} required />
         </Field>
-        <Field label="Hours per session" hint="optional" error={e.hoursPerSession}>
+        <Field label="Hours" hint="optional" error={e.hoursPerSession}>
           <input name="hoursPerSession" type="number" step="0.5" min={0.5} max={12} defaultValue={initial?.hoursPerSession ?? undefined} className={input} />
         </Field>
       </div>
@@ -118,7 +119,7 @@ export function JobForm({
         </Field>
       </div>
 
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
         <Field label="Tutor gender" error={e.genderPref}>
           <select name="genderPref" defaultValue={initial?.genderPref ?? 'any'} className={input}>
             <option value="any">No preference</option>
@@ -134,13 +135,13 @@ export function JobForm({
         </Field>
       </div>
 
-      <Field label="Note for the post" hint="optional — appears in both languages" error={e.notes}>
+      <Field label="Note for the post" hint="optional, tutors see it" error={e.notes}>
         <textarea name="notes" rows={2} maxLength={400} defaultValue={initial?.notes ?? undefined} className={input} placeholder="Exam preparation, evenings only." />
       </Field>
 
-      {e.form && <p className="text-sm text-red-600">{e.form}</p>}
+      {e.form && <p className="text-sm font-semibold text-red-700" role="alert">{e.form}</p>}
 
-      <Button variant="primary" pendingLabel={pendingLabel}>
+      <Button variant="next" size="lg" className="w-full sm:w-auto" pendingLabel={pendingLabel}>
         {submitLabel}
       </Button>
     </form>

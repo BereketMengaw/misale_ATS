@@ -1,6 +1,7 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
+import { currentOperator, NOT_OPERATOR } from '@/lib/auth/operator'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { checkChannel, type ChannelCheck } from '@/lib/telegram/publish'
 
@@ -14,6 +15,7 @@ export async function addChannel(
   _prev: ChannelFormState,
   formData: FormData,
 ): Promise<ChannelFormState> {
+  if (!(await currentOperator())) return NOT_OPERATOR
   const target = String(formData.get('target') ?? '').trim()
   const fallbackTitle = String(formData.get('title') ?? '').trim()
 
@@ -59,6 +61,7 @@ export async function addChannel(
 
 /** Re-ask Telegram. Admin rights get revoked without telling anyone. */
 export async function recheckChannel(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const id = Number(formData.get('id'))
   const db = supabaseAdmin()
 
@@ -85,21 +88,24 @@ export async function recheckChannel(formData: FormData): Promise<void> {
       last_check_detail: check.detail,
     })
     .eq('id', id)
+    .throwOnError()
 
   revalidatePath('/dashboard/settings')
 }
 
 export async function setChannelActive(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const id = Number(formData.get('id'))
   const active = formData.get('active') === '1'
   if (!id) return
 
-  await supabaseAdmin().from('channels').update({ active }).eq('id', id)
+  await supabaseAdmin().from('channels').update({ active }).eq('id', id).throwOnError()
   revalidatePath('/dashboard/settings')
 }
 
 /** One click from the "recently added the bot to these" list. No id to copy. */
 export async function addDiscoveredChannel(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const chatId = Number(formData.get('chatId'))
   if (!Number.isFinite(chatId)) return
 
@@ -118,7 +124,7 @@ export async function addDiscoveredChannel(formData: FormData): Promise<void> {
         last_check_detail: check.detail,
       },
       { onConflict: 'chat_id' },
-    )
+    ).throwOnError()
 
   revalidatePath('/dashboard/settings')
 }
@@ -131,12 +137,14 @@ export async function addDiscoveredChannel(formData: FormData): Promise<void> {
  * hire, so it belongs where it can be read and changed.
  */
 export async function setContactRelease(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const rule = String(formData.get('rule') ?? '')
   if (!['on_hire', 'after_first_payment', 'never'].includes(rule)) return
 
   await supabaseAdmin()
     .from('settings')
     .upsert({ key: 'contact_release', value: { rule } }, { onConflict: 'key' })
+    .throwOnError()
 
   revalidatePath('/dashboard/settings')
   revalidatePath('/dashboard/jobs')
@@ -156,6 +164,7 @@ export async function savePayIn(
   _prev: ChannelFormState,
   formData: FormData,
 ): Promise<ChannelFormState> {
+  if (!(await currentOperator())) return NOT_OPERATOR
   const accountName = String(formData.get('accountName') ?? '').trim()
   const cbeAccount = String(formData.get('cbeAccount') ?? '').replace(/[\s-]/g, '')
   const telebirr = String(formData.get('telebirr') ?? '').replace(/[\s-]/g, '')
@@ -174,4 +183,18 @@ export async function savePayIn(
   revalidatePath('/dashboard/settings')
   revalidatePath('/dashboard/money')
   return { ok: 'Saved. Invoices and pre-payment requests will carry it from now on.' }
+}
+
+/** Disconnect the operator's own Telegram. A linked one is never replaced, so changing phones starts here. */
+export async function unlinkMyTelegram(
+  _prev: ChannelFormState,
+  _formData: FormData,
+): Promise<ChannelFormState> {
+  const operator = await currentOperator()
+  if (!operator) return NOT_OPERATOR
+
+  const { error } = await supabaseAdmin().from('operators').update({ telegram_id: null }).eq('id', operator)
+  if (error) return { error: error.message }
+  revalidatePath('/dashboard', 'layout')
+  return { ok: 'Unlinked. Open the link on the new phone.' }
 }

@@ -6,6 +6,7 @@ import { markInvoicePaid } from '@/lib/invoices/service'
 import { paymentReceivedAm } from '@/lib/messaging/parent'
 import { formatEtb } from '@/lib/money/commission'
 import { ledgerOf } from '@/lib/money/reference'
+import { allRows } from '@/lib/supabase/rows'
 
 export type IngestResult =
   | { outcome: 'ignored'; why: string }
@@ -45,7 +46,7 @@ async function record(
   sender: string | null,
   parsed: Parsed,
   attach: { invoiceId?: number | null; prepaymentId?: number | null; auto: boolean; note: string },
-): Promise<{ id: number } | 'duplicate' | null> {
+): Promise<{ id: number } | 'duplicate'> {
   const { data, error } = await supabaseAdmin()
     .from('payments')
     .insert({
@@ -69,11 +70,41 @@ async function record(
 
   if (error) {
     // The gateway resends on catch-up; the same transaction is not new money.
-    if (error.code === '23505') return 'duplicate'
-    console.error('ingestSms insert failed', error)
-    return null
+    if (error.code === '23505') {
+      await finishEarlierTry(parsed, sender)
+      return 'duplicate'
+    }
+    // Thrown, so the webhook answers with an error and the gateway sends it
+    // again. Money that was not stored must not be acknowledged.
+    throw new Error(error.message)
   }
   return data
+}
+
+/**
+ * The same SMS again. Usually there is nothing to do. But if the first try
+ * stored the payment and failed before settling the bill, this is the only
+ * second chance there will be, so finish it.
+ */
+async function finishEarlierTry(parsed: Parsed, sender: string | null): Promise<void> {
+  if (!parsed.txnRef) return
+  let query = supabaseAdmin()
+    .from('payments')
+    .select('invoice_id, prepayment_id')
+    .eq('txn_ref', parsed.txnRef)
+    .eq('matched_by', 'auto')
+  query = parsed.amountCents === null ? query.is('amount_cents', null) : query.eq('amount_cents', parsed.amountCents)
+  query = sender === null ? query.is('sender', null) : query.eq('sender', sender)
+  const { data } = await query.limit(1).throwOnError()
+
+  const first = data[0]
+  if (first?.invoice_id && (await markInvoicePaid(first.invoice_id, 'sms'))) {
+    await queueReceipt(first.invoice_id)
+  }
+  if (first?.prepayment_id) {
+    const { markPrepaymentPaid } = await import('@/lib/prepayments/service')
+    await markPrepaymentPaid(first.prepayment_id, 'sms')
+  }
 }
 
 async function ingestParentPayment(
@@ -81,16 +112,19 @@ async function ingestParentPayment(
   sender: string | null,
   parsed: Parsed,
 ): Promise<IngestResult> {
-  const { data: invoices } = await supabaseAdmin()
-    .from('invoices')
-    .select('id, reference, gross_cents, status, clients(full_name)')
-    .neq('status', 'cancelled')
+  const invoices = await allRows<{
+    id: number; reference: string; gross_cents: number; status: string; clients: { full_name: string } | null
+  }>((from, to) =>
+    supabaseAdmin()
+      .from('invoices')
+      .select('id, reference, gross_cents, status, clients(full_name)')
+      .neq('status', 'cancelled').order('id').range(from, to))
 
-  const candidates: Candidate[] = (invoices ?? []).map((i) => ({
+  const candidates: Candidate[] = invoices.map((i) => ({
     invoiceId: i.id,
     reference: i.reference,
     grossCents: Number(i.gross_cents),
-    clientName: (i.clients as unknown as { full_name: string } | null)?.full_name ?? null,
+    clientName: i.clients?.full_name ?? null,
     paid: i.status === 'paid',
   }))
 
@@ -102,7 +136,6 @@ async function ingestParentPayment(
   })
 
   if (payment === 'duplicate') return { outcome: 'duplicate' }
-  if (!payment) return { outcome: 'ignored', why: 'could not be stored' }
 
   if (match.autoApply && match.invoiceId) {
     await markInvoicePaid(match.invoiceId, 'sms')
@@ -122,15 +155,20 @@ async function ingestTutorPayment(
   sender: string | null,
   parsed: Parsed,
 ): Promise<IngestResult> {
-  const { data: rows } = await supabaseAdmin()
-    .from('prepayments')
-    .select('id, reference, amount_cents, status, candidates(full_name)')
+  const rows = await allRows<{
+    id: number; reference: string; amount_cents: number; status: string
+    candidates: { full_name: string | null } | null
+  }>((from, to) =>
+    supabaseAdmin()
+      .from('prepayments')
+      .select('id, reference, amount_cents, status, candidates(full_name)')
+      .order('id').range(from, to))
 
-  const candidates: PrepaymentCandidate[] = (rows ?? []).map((p) => ({
+  const candidates: PrepaymentCandidate[] = rows.map((p) => ({
     prepaymentId: p.id,
     reference: p.reference,
     amountCents: Number(p.amount_cents),
-    tutorName: (p.candidates as unknown as { full_name: string | null } | null)?.full_name ?? null,
+    tutorName: p.candidates?.full_name ?? null,
     settled: p.status !== 'due',
   }))
 
@@ -142,7 +180,6 @@ async function ingestTutorPayment(
   })
 
   if (payment === 'duplicate') return { outcome: 'duplicate' }
-  if (!payment) return { outcome: 'ignored', why: 'could not be stored' }
 
   if (match.autoApply && match.prepaymentId) {
     const { markPrepaymentPaid } = await import('@/lib/prepayments/service')
@@ -161,15 +198,17 @@ async function queueReceipt(invoiceId: number): Promise<void> {
     .select('id, client_id, gross_cents, reference, clients(full_name, phone)')
     .eq('id', invoiceId)
     .maybeSingle()
+    .throwOnError()
   if (!inv) return
 
   const { notifyClient } = await import('@/lib/messaging/notify')
-  await notifyClient(
+  const { via } = await notifyClient(
     inv.client_id,
     paymentReceivedAm(formatEtb(Number(inv.gross_cents)), inv.reference),
     'receipt',
     inv.id,
   )
+  if (via === 'nowhere') console.error(`no receipt was sent for invoice ${inv.id}`)
 }
 
 /** The operator attaching an unmatched payment by hand. One tap. */
@@ -179,6 +218,7 @@ export async function attachPayment(paymentId: number, invoiceId: number): Promi
     .from('payments')
     .update({ invoice_id: invoiceId, matched_by: 'operator', matched_at: new Date().toISOString() })
     .eq('id', paymentId)
+    .throwOnError()
 
   await markInvoicePaid(invoiceId, 'operator')
   await queueReceipt(invoiceId)
@@ -190,4 +230,5 @@ export async function dismissPayment(paymentId: number): Promise<void> {
     .from('payments')
     .update({ note: 'dismissed by operator', matched_by: 'operator', matched_at: new Date().toISOString() })
     .eq('id', paymentId)
+    .throwOnError()
 }

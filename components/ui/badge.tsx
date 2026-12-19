@@ -6,14 +6,14 @@ const TONES: Record<Tone, string> = {
   blue: 'bg-blue-100 text-blue-800',
   amber: 'bg-amber-100 text-amber-800',
   red: 'bg-red-100 text-red-800',
-  'solid-green': 'bg-green-600 text-white',
-  faded: 'bg-neutral-100 text-neutral-400',
+  'solid-green': 'bg-green-700 text-white',
+  faded: 'bg-neutral-100 text-neutral-500',
 }
 
 /** One pill. Every status in the app renders through this. */
 export function Badge({ tone = 'neutral', children }: { tone?: Tone; children: React.ReactNode }) {
   return (
-    <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium ${TONES[tone]}`}>
+    <span className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${TONES[tone]}`}>
       {children}
     </span>
   )

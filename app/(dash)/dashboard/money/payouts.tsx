@@ -51,7 +51,7 @@ export function Payouts({ rows }: { rows: PayoutRow[] }) {
           <Th align="right">To pay</Th>
           <Th align="right">Status</Th>
         </Thead>
-        <tbody>
+        <tbody className="block lg:table-row-group">
           {rows.map((p) => {
             const tutor = p.candidates as {
               full_name: string | null
@@ -76,11 +76,11 @@ export function Payouts({ rows }: { rows: PayoutRow[] }) {
 
             return (
               <Tr key={p.id}>
-                <Td>
+                <Td lead>
                   {tutor?.full_name ?? '—'}
-                  {tutor?.phone && <span className="ml-2 text-xs text-neutral-400">{tutor.phone}</span>}
+                  {tutor?.phone && <span className="ml-2 text-xs text-neutral-500">{tutor.phone}</span>}
                 </Td>
-                <Td className="text-xs">
+                <Td label="Paid into">
                   {payable ? (
                     <span className="text-neutral-500">
                       {destinationLabel(destination.provider, destination.bank)}{' '}
@@ -88,36 +88,36 @@ export function Payouts({ rows }: { rows: PayoutRow[] }) {
                           is made from, and a number you cannot copy is a number
                           you retype by hand into a banking app. */}
                       <span className="select-all font-mono text-neutral-900">{destination.account}</span>
-                      <span className="block text-neutral-400">{destination.name}</span>
+                      <span className="block text-neutral-500">{destination.name}</span>
                     </span>
                   ) : (
                     <span className="text-amber-700">
                       no account
-                      <span className="block text-neutral-400">the bot asks at hire</span>
+                      <span className="block text-neutral-500">the bot asks at hire</span>
                     </span>
                   )}
                 </Td>
-                <Td className="font-mono text-xs text-neutral-500">
+                <Td label="Invoice" className="font-mono text-xs text-neutral-600">
                   {inv?.reference} · {inv?.period}
                 </Td>
-                <Td align="right" className="text-neutral-500">{formatEtb(Number(p.gross_cents))}</Td>
-                <Td align="right" className="text-green-800">{formatEtb(Number(p.commission_cents))}</Td>
-                <Td align="right" className="font-medium">{formatEtb(Number(p.net_cents))}</Td>
+                <Td align="right" label="Collected" className="text-neutral-600">{formatEtb(Number(p.gross_cents))}</Td>
+                <Td align="right" label="Your cut" className="text-green-800">{formatEtb(Number(p.commission_cents))}</Td>
+                <Td align="right" label="To pay" className="font-bold">{formatEtb(Number(p.net_cents))}</Td>
                 <Td align="right">
                   {p.status === 'paid' ? (
                     <Badge tone="green">paid{p.txn_ref && ` · ${p.txn_ref}`}</Badge>
                   ) : !payable ? (
                     <span className="text-xs text-amber-700">nowhere to send it</span>
                   ) : (
-                    <form action={payTutor} className="flex items-center justify-end gap-1.5">
+                    <form action={payTutor} className="flex items-center gap-2 pt-1 lg:justify-end lg:pt-0">
                       <input type="hidden" name="payoutId" value={p.id} />
                       <input
                         name="txnRef"
                         aria-label="Transfer reference"
-                        placeholder="txn ref"
-                        className={`${inputClass} w-24 px-2 py-1 text-xs`}
+                        placeholder="Transfer no."
+                        className={`${inputClass} lg:!w-28`}
                       />
-                      <Button variant="primary" size="sm" pendingLabel="Saving…">
+                      <Button variant="primary" size="sm" pendingLabel="Saving…" className="shrink-0 whitespace-nowrap">
                         Mark paid
                       </Button>
                     </form>
@@ -133,21 +133,21 @@ export function Payouts({ rows }: { rows: PayoutRow[] }) {
       <dl className="flex flex-wrap items-center gap-x-6 gap-y-1 border-t border-neutral-100 pt-3 text-sm">
         <div className="flex gap-2">
           <dt className="text-neutral-500">Collected</dt>
-          <dd className="font-medium tabular-nums">{formatEtb(books.grossCents)} ETB</dd>
+          <dd className="font-semibold tabular-nums">{formatEtb(books.grossCents)} ETB</dd>
         </div>
         <div className="flex gap-2">
           <dt className="text-neutral-500">Yours</dt>
-          <dd className="font-medium tabular-nums text-green-800">{formatEtb(books.commissionCents)} ETB</dd>
+          <dd className="font-semibold tabular-nums text-green-800">{formatEtb(books.commissionCents)} ETB</dd>
         </div>
         <div className="flex gap-2">
           <dt className="text-neutral-500">Tutors&rsquo;</dt>
-          <dd className="font-medium tabular-nums">{formatEtb(books.netCents)} ETB</dd>
+          <dd className="font-semibold tabular-nums">{formatEtb(books.netCents)} ETB</dd>
         </div>
         <div className="ml-auto text-xs">
           {reconciles(books) ? (
             <span className="text-green-700">balances ✓</span>
           ) : (
-            <span className="font-medium text-red-700">DOES NOT BALANCE — do not pay anyone</span>
+            <span className="font-semibold text-red-700">DOES NOT BALANCE — do not pay anyone</span>
           )}
         </div>
       </dl>

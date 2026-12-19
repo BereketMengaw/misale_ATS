@@ -4,32 +4,39 @@
  * client <Button> uses.
  */
 
-export type Variant = 'primary' | 'secondary' | 'success' | 'ghost'
-export type Size = 'sm' | 'md'
+/** `next` is the orange one: the next tap. At most one on a screen. */
+export type Variant = 'next' | 'primary' | 'secondary' | 'success' | 'ghost' | 'onDark'
+export type Size = 'sm' | 'md' | 'lg'
 
 const BASE =
-  'inline-flex items-center justify-center gap-1.5 rounded-md font-medium transition-colors ' +
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900 focus-visible:ring-offset-1 ' +
-  'disabled:cursor-not-allowed disabled:opacity-50'
+  'inline-flex items-center justify-center gap-2 rounded-md text-center font-semibold transition-colors ' +
+  'disabled:cursor-not-allowed disabled:opacity-60'
 
 const VARIANT: Record<Variant, string> = {
-  primary: 'bg-neutral-900 text-white hover:bg-neutral-700',
-  secondary: 'border border-neutral-300 bg-white text-neutral-700 hover:bg-neutral-50',
+  next: 'bg-accent-500 text-ink hover:bg-accent-400',
+  primary: 'bg-ink text-paper hover:bg-neutral-700',
+  secondary: 'border border-field bg-white text-ink hover:bg-neutral-100',
   success: 'bg-green-700 text-white hover:bg-green-800',
-  ghost: 'text-neutral-500 underline underline-offset-2 hover:text-neutral-900',
+  ghost: 'text-neutral-600 underline underline-offset-4 hover:text-ink',
+  onDark: 'border border-neutral-400 text-paper hover:bg-neutral-700',
 }
 
+// Every size is at least 44px tall on a phone. `sm` tightens on a laptop only.
 const SIZE: Record<Size, string> = {
-  sm: 'px-3 py-1.5 text-xs',
-  md: 'px-4 py-2 text-sm',
+  sm: 'min-h-11 px-4 text-sm sm:min-h-9 sm:px-3.5',
+  md: 'min-h-11 px-5 text-sm',
+  lg: 'min-h-[3.25rem] px-6 text-base',
 }
 
 export function buttonClass(variant: Variant = 'secondary', size: Size = 'md'): string {
-  if (variant === 'ghost') return `${BASE} ${VARIANT.ghost} ${size === 'sm' ? 'text-xs' : 'text-sm'}`
+  if (variant === 'ghost') return `${BASE} ${VARIANT.ghost} min-h-11 px-1 text-sm ${size === 'sm' ? 'sm:min-h-9' : ''}`
   return `${BASE} ${VARIANT[variant]} ${SIZE[size]}`
 }
 
-/** Every text input, select and textarea in the dashboard. */
+/** Every text input, select and textarea. 16px on a phone, or iOS zooms the page. */
 export const inputClass =
-  'w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900 ' +
-  'placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none focus:ring-1 focus:ring-neutral-900'
+  'min-h-11 w-full min-w-0 rounded-md border border-field bg-white px-3 py-2 text-base text-ink sm:text-sm ' +
+  'placeholder:text-neutral-400 focus:border-ink focus:outline-none focus:ring-2 focus:ring-ink/25'
+
+/** A plain link inside text. */
+export const linkClass = 'underline underline-offset-4 hover:text-ink'

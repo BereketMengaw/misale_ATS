@@ -122,6 +122,7 @@ export async function findCandidate(telegramId: number) {
     .select('id, full_name, completeness, status')
     .eq('telegram_id', telegramId)
     .maybeSingle()
+    .throwOnError()
   return data
 }
 
@@ -181,7 +182,7 @@ export async function saveDocuments(
 ): Promise<void> {
   const db = supabaseAdmin()
   try {
-    await db.from('candidate_documents').delete().eq('candidate_id', candidateId)
+    await db.from('candidate_documents').delete().eq('candidate_id', candidateId).throwOnError()
     if (documents.length === 0) return
     const { error } = await db.from('candidate_documents').insert(
       documents.map((d) => ({
@@ -215,6 +216,7 @@ export async function attachFile(
 
   const { data: candidate } = await db
     .from('candidates').select('id, cv_path').eq('telegram_id', telegramId).maybeSingle()
+    .throwOnError()
   if (!candidate) return 'not-registered'
 
   if (!candidate.cv_path) {
@@ -263,6 +265,7 @@ export async function loadDraft(telegramId: number): Promise<Draft | null> {
     .select('id, full_name, phone, gender, area, education, subjects, grades, availability, experience, expected_rate, cv_path, cv_name, cv_mime')
     .eq('telegram_id', telegramId)
     .maybeSingle()
+    .throwOnError()
   if (!c) return null
 
   const { data: docs } = await db
@@ -270,6 +273,7 @@ export async function loadDraft(telegramId: number): Promise<Draft | null> {
     .select('path, file_name, mime')
     .eq('candidate_id', c.id)
     .order('created_at', { ascending: true })
+    .throwOnError()
 
   // The grid is stored day by day; the wizard asks days and times separately.
   const { days, times } = splitAvailability((c.availability ?? {}) as Availability)
@@ -305,5 +309,6 @@ export async function candidateProfile(telegramId: number) {
     )
     .eq('telegram_id', telegramId)
     .maybeSingle()
+    .throwOnError()
   return data
 }

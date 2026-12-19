@@ -1,14 +1,20 @@
+import { requireOperator } from '@/lib/auth/operator'
 import { supabaseAdmin } from '@/lib/supabase/admin'
-import { buildMonthlyInvoice, dueDate, parsePeriod, type BillablePlacement } from '@/lib/money/invoice'
+import {
+  billingDecision, buildMonthlyInvoice, dueDate, parsePeriod, type BillablePlacement, type MonthlyInvoice,
+} from '@/lib/money/invoice'
 import { generateReference } from '@/lib/money/reference'
 import { formatEtb } from '@/lib/money/commission'
 import { invoiceAm, overdueAm } from '@/lib/messaging/parent'
 import { formatDateAm } from '@/lib/messaging/dates'
+import { addisToday } from '@/lib/plan/week'
 import type { Schedule } from '@/lib/placements/schedule'
+import { allRows } from '@/lib/supabase/rows'
 
 async function billingSettings(): Promise<{ dueInDays: number }> {
   const { data } = await supabaseAdmin()
     .from('settings').select('value').eq('key', 'billing').maybeSingle()
+    .throwOnError()
   const v = (data?.value ?? {}) as { due_in_days?: number }
   return { dueInDays: v.due_in_days ?? 7 }
 }
@@ -18,139 +24,320 @@ async function freshReference(): Promise<string | null> {
   const db = supabaseAdmin()
   for (let attempt = 0; attempt < 12; attempt++) {
     const code = generateReference()
-    const { data } = await db.from('invoices').select('id').eq('reference', code).maybeSingle()
+    const { data } = await db.from('invoices').select('id').eq('reference', code).maybeSingle().throwOnError()
     if (!data) return code
   }
   return null
 }
 
+export type SkippedInvoice = {
+  placementId: number
+  jobId: number
+  /** "Maths · Grade 9 · Bole" */
+  job: string
+  code: 'no-parent' | 'already-made' | 'dates' | 'nothing-to-bill' | 'failed'
+  reason: string
+}
+
+export type FlaggedInvoice = { placementId: number; jobId: number; job: string; reason: string }
+
 export type GenerateResult = {
   created: number
-  skipped: { placementId: number; reason: string }[]
+  skipped: SkippedInvoice[]
+  /** Billed in full, but lessons did not run the whole month. Look before sending. */
+  flagged: FlaggedInvoice[]
   error?: string
 }
 
+type PlacementToBill = {
+  id: number; job_post_id: number; client_id: number | null; rate_amount: number
+  rate_period: BillablePlacement['ratePeriod']; commission_percent: number; schedule: Schedule | null
+  status: string; starts_on: string | null; ends_on: string | null; created_at: string
+  job_posts: { subject: string; grade: string; area: string } | null
+}
+
+type ToBill = FlaggedInvoice & { check: string | null; commissionPercent: number; invoice: MonthlyInvoice }
+
+export type MonthPlan = { period: string; toBill: ToBill[]; skipped: SkippedInvoice[] }
+
 /**
- * One invoice per active placement for the given month.
+ * What billing these months would do, without doing it. The Today card and the
+ * button both use this, so the card can never promise an invoice the button
+ * will not make.
+ */
+export async function planMonths(periods: string[]): Promise<MonthPlan[]> {
+  await requireOperator()
+  const db = supabaseAdmin()
+  const [placements, made] = await Promise.all([
+    allRows<PlacementToBill>((from, to) =>
+      db
+        .from('placements')
+        .select('id, job_post_id, client_id, rate_amount, rate_period, commission_percent, schedule, status, starts_on, ends_on, created_at, job_posts(subject, grade, area)')
+        // Ended ones too: the month somebody left is still owed.
+        .in('status', ['active', 'ended'])
+        .order('id').range(from, to)),
+    allRows<{ placement_id: number; period: string }>((from, to) =>
+      db.from('invoices').select('placement_id, period').in('period', periods).order('id').range(from, to)),
+  ])
+  const done = new Set(made.map((i) => `${i.placement_id}:${i.period}`))
+
+  return periods.map((period) => {
+    const { year, month } = parsePeriod(period)!
+    const plan: MonthPlan = { period, toBill: [], skipped: [] }
+
+    for (const p of placements) {
+      const job = p.job_posts ? `${p.job_posts.subject} · ${p.job_posts.grade} · ${p.job_posts.area}` : 'A placement'
+      const where = { placementId: p.id, jobId: p.job_post_id, job }
+
+      const decision = billingDecision(
+        {
+          status: p.status, startsOn: p.starts_on, endsOn: p.ends_on,
+          hiredOn: addisToday(new Date(p.created_at)),
+        },
+        period,
+      )
+      if (!decision.bill) {
+        // Somebody who left months ago is not news every month.
+        if (p.status === 'active') plan.skipped.push({ ...where, code: 'dates', reason: decision.reason })
+        continue
+      }
+      if (done.has(`${p.id}:${period}`)) {
+        plan.skipped.push({ ...where, code: 'already-made', reason: 'already invoiced for this month' })
+        continue
+      }
+      if (!p.client_id) {
+        plan.skipped.push({ ...where, code: 'no-parent', reason: 'no parent on the placement' })
+        continue
+      }
+
+      const commissionPercent = Number(p.commission_percent)
+      const invoice = buildMonthlyInvoice(
+        { rateAmountEtb: Number(p.rate_amount), ratePeriod: p.rate_period, commissionPercent, schedule: p.schedule },
+        year, month,
+      )
+      if (invoice.grossCents <= 0) {
+        plan.skipped.push({
+          ...where, code: 'nothing-to-bill',
+          reason: p.schedule ? 'nothing to bill this month' : 'no schedule, so the lessons cannot be counted',
+        })
+        continue
+      }
+      plan.toBill.push({ ...where, reason: decision.check ?? '', check: decision.check, commissionPercent, invoice })
+    }
+    return plan
+  })
+}
+
+/**
+ * One invoice per placement that had lessons in the given month.
  *
  * Re-running is safe: (placement, period) is unique, so a second run over the
  * same month adds nothing and changes nothing. That matters because the
  * operator will click this more than once.
  */
 export async function generateMonth(period: string): Promise<GenerateResult> {
-  const parsed = parsePeriod(period)
-  if (!parsed) return { created: 0, skipped: [], error: 'That is not a month.' }
+  if (!parsePeriod(period)) return { created: 0, skipped: [], flagged: [], error: 'That is not a month.' }
 
-  const db = supabaseAdmin()
+  let plan: MonthPlan
+  try {
+    ;[plan] = await planMonths([period])
+  } catch (err) {
+    return { created: 0, skipped: [], flagged: [], error: err instanceof Error ? err.message : String(err) }
+  }
+
   const { dueInDays } = await billingSettings()
-
-  const { data: placements } = await db
-    .from('placements')
-    .select('id, client_id, rate_amount, rate_period, commission_percent, schedule, status')
-    .eq('status', 'active')
-
-  const skipped: GenerateResult['skipped'] = []
+  const { skipped } = plan
+  const flagged: FlaggedInvoice[] = []
   let created = 0
 
-  for (const p of placements ?? []) {
-    if (!p.client_id) {
-      skipped.push({ placementId: p.id, reason: 'no parent on the placement' })
-      continue
-    }
-
-    const billable: BillablePlacement = {
-      rateAmountEtb: Number(p.rate_amount),
-      ratePeriod: p.rate_period,
-      commissionPercent: Number(p.commission_percent),
-      schedule: p.schedule as Schedule | null,
-    }
-    const invoice = buildMonthlyInvoice(billable, parsed.year, parsed.month)
-
-    if (invoice.grossCents <= 0) {
-      skipped.push({ placementId: p.id, reason: 'nothing to bill this month' })
-      continue
-    }
-
-    const reference = await freshReference()
+  for (const { invoice, check, commissionPercent, ...item } of plan.toBill) {
+    const where = { placementId: item.placementId, jobId: item.jobId, job: item.job }
+    const reference = await freshReference().catch(() => null)
     if (!reference) {
-      skipped.push({ placementId: p.id, reason: 'could not allocate a reference' })
+      skipped.push({ ...where, code: 'failed', reason: 'could not allocate a reference' })
       continue
     }
 
     const issuedOn = new Date()
-    const { error } = await db.from('invoices').insert({
-      client_id: p.client_id,
-      placement_id: p.id,
-      period,
-      gross_cents: invoice.split.grossCents,
-      commission_cents: invoice.split.commissionCents,
-      net_cents: invoice.split.netCents,
-      commission_percent: billable.commissionPercent,
-      description: invoice.description,
-      reference,
-      issued_on: issuedOn.toISOString().slice(0, 10),
-      due_on: dueDate(issuedOn, dueInDays).toISOString().slice(0, 10),
+    const { data: id, error } = await supabaseAdmin().rpc('create_invoice', {
+      p_invoice: {
+        placement_id: where.placementId,
+        period,
+        gross_cents: invoice.split.grossCents,
+        commission_cents: invoice.split.commissionCents,
+        net_cents: invoice.split.netCents,
+        commission_percent: commissionPercent,
+        description: invoice.description,
+        reference,
+        issued_on: issuedOn.toISOString().slice(0, 10),
+        due_on: dueDate(issuedOn, dueInDays).toISOString().slice(0, 10),
+        part_month: check !== null,
+      },
     })
 
-    if (error) {
-      // 23505 is the (placement, period) unique — already invoiced, not a fault.
-      skipped.push({
-        placementId: p.id,
-        reason: error.code === '23505' ? 'already invoiced for this month' : error.message,
-      })
-      continue
+    if (error?.message.includes('invoices_placement_id_period_key')) {
+      skipped.push({ ...where, code: 'already-made', reason: 'already invoiced for this month' })
+    } else if (error) {
+      skipped.push({ ...where, code: 'failed', reason: error.message })
+    } else if (id === null) {
+      skipped.push({ ...where, code: 'dates', reason: 'the placement ended while this was running' })
+    } else {
+      created++
+      if (check) flagged.push({ ...where, reason: check })
     }
-    created++
   }
 
-  return { created, skipped }
+  return { created, skipped, flagged }
 }
 
-/** Put an invoice's Amharic message in the queue for the operator to send. */
-export async function queueInvoiceMessage(invoiceId: number, chase = false): Promise<boolean> {
+export type QueueResult = { ok: true; via: 'telegram' | 'queue' | 'already' } | { ok: false; reason: string }
+
+/** How soon a second identical request is taken for a double tap. */
+const RESEND_AFTER_MS = 60_000
+const CHASE_AFTER_MS = 3_600_000
+
+/**
+ * Put an invoice's Amharic message in the queue for the operator to send, or
+ * send it, if the parent has connected Telegram.
+ *
+ * The invoice is claimed first and given back if nothing went out. A family
+ * that is billed twice in a minute pays twice, or stops trusting the bills.
+ */
+export async function queueInvoiceMessage(invoiceId: number, chase = false): Promise<QueueResult> {
   const db = supabaseAdmin()
 
   const { data: inv } = await db
     .from('invoices')
-    .select('id, client_id, gross_cents, reference, due_on, status, clients(full_name, phone)')
+    .select('id, client_id, gross_cents, reference, due_on, status, sent_at, chased_at')
     .eq('id', invoiceId)
     .maybeSingle()
-  if (!inv) return false
+    .throwOnError()
+  if (!inv) return { ok: false, reason: 'That invoice was not found.' }
+  if (inv.status === 'paid') return { ok: false, reason: 'It is already paid.' }
+  if (inv.status === 'cancelled') return { ok: false, reason: 'It was cancelled.' }
 
-  const amount = formatEtb(Number(inv.gross_cents))
+  const purpose = chase ? 'overdue' : 'invoice'
+  const { data: waiting } = await db
+    .from('outbox').select('id')
+    .eq('invoice_id', inv.id).eq('purpose', purpose).eq('status', 'pending').limit(1)
+    .throwOnError()
+  if (waiting?.length) return { ok: true, via: 'already' }
 
-  // Where to send it. A bill that does not say this is not a bill.
-  const { paymentDetails, payIntoSms } = await import('@/lib/settings/payment-details')
-  const payInto = payIntoSms(await paymentDetails())
+  const now = new Date()
+  const before = (ms: number) => new Date(now.getTime() - ms).toISOString()
+  const claim = chase
+    ? db.from('invoices').update({ chased_at: now.toISOString() }).eq('id', inv.id)
+        .in('status', ['draft', 'sent'])
+        .or(`chased_at.is.null,chased_at.lt.${before(CHASE_AFTER_MS)}`)
+    : db.from('invoices').update({ status: 'sent', sent_at: now.toISOString() }).eq('id', inv.id)
+        .or(`status.eq.draft,and(status.eq.sent,sent_at.is.null),and(status.eq.sent,sent_at.lt.${before(RESEND_AFTER_MS)})`)
+  const { data: claimed, error } = await claim.select('id')
+  if (error) return { ok: false, reason: error.message }
+  if (!claimed?.length) return { ok: true, via: 'already' }
 
-  const body = chase
-    ? overdueAm(amount, inv.reference, payInto)
-    : invoiceAm(amount, inv.reference, formatDateAm(new Date(`${inv.due_on}T00:00:00Z`)), payInto)
+  const giveBack = () =>
+    chase
+      ? db.from('invoices').update({ chased_at: inv.chased_at }).eq('id', inv.id)
+          .eq('chased_at', now.toISOString())
+      : db.from('invoices').update({ status: inv.status, sent_at: inv.sent_at }).eq('id', inv.id)
+          .eq('status', 'sent').eq('sent_at', now.toISOString())
 
-  // Telegram if the parent has connected, the send queue if not.
-  const { notifyClient } = await import('@/lib/messaging/notify')
-  const sent = await notifyClient(inv.client_id, body, chase ? 'overdue' : 'invoice', inv.id)
-  if (sent.via === 'nowhere') return false
+  try {
+    const amount = formatEtb(Number(inv.gross_cents))
 
-  if (!chase && inv.status === 'draft') {
-    await db
-      .from('invoices')
-      .update({ status: 'sent', sent_at: new Date().toISOString() })
-      .eq('id', inv.id)
+    // Where to send it. A bill that does not say this is not a bill.
+    const { paymentDetails, payIntoSms } = await import('@/lib/settings/payment-details')
+    const payInto = payIntoSms(await paymentDetails())
+
+    const body = chase
+      ? overdueAm(amount, inv.reference, payInto)
+      : invoiceAm(amount, inv.reference, formatDateAm(new Date(`${inv.due_on}T00:00:00Z`)), payInto)
+
+    // Telegram if the parent has connected, the send queue if not.
+    const { notifyClient } = await import('@/lib/messaging/notify')
+    const sent = await notifyClient(inv.client_id, body, purpose, inv.id)
+    if (sent.via !== 'nowhere') return { ok: true, via: sent.via }
+  } catch (err) {
+    console.error('could not queue an invoice', err instanceof Error ? err.message : err)
   }
-  return true
+  await giveBack()
+  return { ok: false, reason: 'It could not be queued. Try again.' }
 }
 
-export async function markInvoicePaid(invoiceId: number, by: 'operator' | 'sms'): Promise<void> {
-  await supabaseAdmin()
+export type QueueAllResult = {
+  queued: number
+  telegram: number
+  /** Not sent, and why. Part months are always left for him to read first. */
+  left: { invoiceId: number; reference: string; reason: string }[]
+}
+
+/**
+ * Every draft invoice at once. Sequential: it is one tap, and Telegram has limits.
+ *
+ * The dates are read again here rather than trusted from when the draft was
+ * made. A start or last day written since then may have made it a part month.
+ */
+export async function queueAllDrafts(period: string | null): Promise<QueueAllResult> {
+  const drafts = await allRows<{
+    id: number; reference: string; period: string; part_month: boolean
+    placements: { status: string; starts_on: string | null; ends_on: string | null; created_at: string }
+  }>((from, to) => {
+    const q = supabaseAdmin()
+      .from('invoices')
+      .select('id, reference, period, part_month, placements(status, starts_on, ends_on, created_at)')
+      .eq('status', 'draft')
+    return (period ? q.eq('period', period) : q).order('id').range(from, to)
+  })
+
+  const result: QueueAllResult = { queued: 0, telegram: 0, left: [] }
+  for (const d of drafts) {
+    const leave = (reason: string) =>
+      result.left.push({ invoiceId: d.id, reference: d.reference, reason })
+
+    const p = d.placements
+    const decision = billingDecision(
+      {
+        status: p.status, startsOn: p.starts_on, endsOn: p.ends_on,
+        hiredOn: addisToday(new Date(p.created_at)),
+      },
+      d.period,
+    )
+    if (!decision.bill) {
+      leave(decision.reason)
+      continue
+    }
+    if (decision.check || d.part_month) {
+      leave(decision.check ?? 'lessons did not run the whole month')
+      continue
+    }
+
+    const r = await queueInvoiceMessage(d.id).catch((err): QueueResult => {
+      console.error('could not queue an invoice', err instanceof Error ? err.message : err)
+      return { ok: false, reason: 'It could not be queued. Try again.' }
+    })
+    if (!r.ok) leave(r.reason)
+    else if (r.via === 'queue') result.queued += 1
+    else if (r.via === 'telegram') result.telegram += 1
+  }
+  return result
+}
+
+/** Safe to repeat. True when this call is the one that marked it. */
+export async function markInvoicePaid(invoiceId: number, by: 'operator' | 'sms'): Promise<boolean> {
+  const { data } = await supabaseAdmin()
     .from('invoices')
     .update({ status: 'paid', paid_at: new Date().toISOString(), paid_by: by })
     .eq('id', invoiceId)
+    .neq('status', 'paid')
+    .select('id')
+    .throwOnError()
 
   // A paid invoice always produces a payout, whichever route marked it paid.
-  // Imported here rather than at the top to keep the module cycle out of it.
+  // Asked for even when it was paid already, so a payout that failed the first
+  // time is made now. Imported here to keep the module cycle out of it.
   const { createPayoutForInvoice } = await import('@/lib/payouts/service')
   await createPayoutForInvoice(invoiceId)
+  return data.length > 0
 }
 
 export async function markOutboxSent(outboxId: number): Promise<void> {
@@ -158,4 +345,5 @@ export async function markOutboxSent(outboxId: number): Promise<void> {
     .from('outbox')
     .update({ status: 'sent', sent_at: new Date().toISOString() })
     .eq('id', outboxId)
+    .throwOnError()
 }

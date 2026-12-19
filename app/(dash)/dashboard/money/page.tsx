@@ -1,12 +1,17 @@
+import { requireOperator } from '@/lib/auth/operator'
 import Link from 'next/link'
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { allRows } from '@/lib/supabase/rows'
+import { collectSources } from '@/lib/dashboard/sources'
 import { formatEtb } from '@/lib/money/commission'
 import { isOverdue, periodKey } from '@/lib/money/invoice'
 import { total, type Payout } from '@/lib/money/payout'
 import { invoiceLabel } from '@/lib/ui/labels'
-import { Badge, Card, EmptyState, PageHeader, PageShell, Stat, Table, Td, Th, Thead, Tr } from '@/components/ui'
+import { Badge, Card, EmptyState, LoadError, PageHeader, PageShell, Stat, Table, Tabs, Td, Th, Thead, Tr } from '@/components/ui'
 import { Button } from '@/components/ui/button'
-import { GenerateForm } from './generate-form'
+import { dayLabel } from '@/components/day'
+import { GenerateForm, QueueAllForm } from '@/components/money/invoice-forms'
+import { MonthView } from '@/components/money/month'
 import { markPaid, queueMessage } from './actions'
 import { Unmatched } from './unmatched'
 import { Payouts } from './payouts'
@@ -21,41 +26,47 @@ export const dynamic = 'force-dynamic'
  * above the invoice table — the most time-critical thing in the app, on a page
  * called Money. It is on Today now.
  */
-export default async function MoneyPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
-  const { tab = 'invoices' } = await searchParams
+export default async function MoneyPage({ searchParams }: { searchParams: Promise<{ tab?: string; month?: string }> }) {
+  await requireOperator()
+  const { tab = 'invoices', month = '' } = await searchParams
   const db = supabaseAdmin()
   const now = new Date()
 
-  const [{ data: invoices }, { data: payoutRows }, { data: prepaymentRows }, { count: unmatched }, details] =
-    await Promise.all([
-      db
-        .from('invoices')
+  // Each part on its own, and null when it could not be read: a failed query must
+  // never look like "nothing owed". Every row, because a total of the newest
+  // hundred is a wrong amount of money.
+  const { load } = collectSources()
+  const [invoices, payoutRows, prepaymentRows, unmatched, details] = await Promise.all([
+    load('invoices', () => allRows<any>((a, b) =>
+      db.from('invoices')
         .select('*, clients(full_name, phone), placements(candidates(full_name))')
-        .order('issued_on', { ascending: false })
-        .limit(100),
-      db
-        .from('payouts')
+        .order('issued_on', { ascending: false }).order('id', { ascending: false }).range(a, b)), null),
+    load('payouts', () => allRows<any>((a, b) =>
+      db.from('payouts')
         .select('*, candidates(full_name, phone, payout_provider, payout_account, payout_name, payout_bank), invoices(reference, period)')
-        .order('status')
-        .order('due_on'),
-      db
-        .from('prepayments')
+        .order('status').order('due_on').order('id').range(a, b)), null),
+    load('pre-payments', () => allRows<any>((a, b) =>
+      db.from('prepayments')
         .select('*, candidates(full_name, phone, payout_provider, payout_account, payout_bank), placements(job_posts(subject))')
-        .order('status')
-        .order('due_on'),
-      db
-        .from('payments')
+        .order('status').order('due_on').order('id').range(a, b)), null),
+    load('unmatched payments', async () => {
+      const { count } = await db.from('payments')
         .select('id', { count: 'exact', head: true })
-        .is('invoice_id', null)
-        .is('prepayment_id', null)
-        .neq('matched_by', 'operator'),
-      paymentDetails(),
-    ])
+        .is('invoice_id', null).is('prepayment_id', null).neq('matched_by', 'operator')
+        .throwOnError()
+      return count
+    }, null),
+    load('payment details', paymentDetails, null),
+  ])
 
   const rows = invoices ?? []
   const payouts = payoutRows ?? []
   const prepayments = prepaymentRows ?? []
 
+  const drafts = rows.filter((i) => i.status === 'draft' && !i.part_month).length
+  const isOpen = (i: { status: string }) => i.status !== 'paid' && i.status !== 'cancelled'
+  // Everything still open, however old, and the newest hundred of the rest.
+  const shown = rows.filter((i, n) => n < 100 || isOpen(i))
   const unpaid = rows.filter((i) => i.status !== 'paid' && i.status !== 'cancelled')
   const owed = unpaid.reduce((t, i) => t + Number(i.gross_cents), 0)
   const late = unpaid.filter((i) => isOverdue(new Date(`${i.due_on}T00:00:00Z`), null, now)).length
@@ -89,39 +100,41 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
     now,
   )
 
-  const canAsk = hasSomewhereToPay(details)
+  const canAsk = details !== null && hasSomewhereToPay(details)
 
   return (
     <PageShell>
       <PageHeader
         title="Money"
-        subtitle="Invoices and payouts. Messages to send live on Today."
-        action={<GenerateForm defaultPeriod={periodKey(now.getUTCFullYear(), now.getUTCMonth() + 1)} />}
+        subtitle="What families owe you, and what you owe tutors. Messages to send are on Today."
+        action={tab === 'invoices' ? <GenerateForm period={periodKey(now.getUTCFullYear(), now.getUTCMonth() + 1)} /> : undefined}
       />
 
-      {!canAsk && (
-        <p className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-900">
+      {details === null && <LoadError what="your payment account" />}
+
+      {details !== null && !canAsk && (
+        <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-900">
           No payment account is set, so every invoice goes out without one — the family is told what
           they owe and not where to send it.{' '}
-          <Link href="/dashboard/settings" className="font-medium underline">
+          <Link href="/dashboard/settings" className="font-semibold underline">
             Add it under Settings
           </Link>
           .
         </p>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-4">
+      {tab !== 'month' && <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat
           label="Owed to you"
-          value={`${formatEtb(owed)} ETB`}
-          sub={`${unpaid.length} unpaid${late ? ` · ${late} late` : ''}`}
+          value={invoices ? `${formatEtb(owed)} ETB` : 'Not known'}
+          sub={!invoices ? 'Could not load' : `${unpaid.length} unpaid${late ? ` · ${late} late` : ''}`}
         />
-        <Stat label="Your commission, paid" value={`${formatEtb(yours)} ETB`} tone="good" />
+        <Stat label="Your commission, paid" value={invoices ? `${formatEtb(yours)} ETB` : 'Not known'} tone={invoices ? 'good' : undefined} sub={invoices ? undefined : 'Could not load'} />
         <Stat
           label="Pre-payments owed"
-          value={`${formatEtb(owedByTutors.outstandingCents)} ETB`}
+          value={prepaymentRows ? `${formatEtb(owedByTutors.outstandingCents)} ETB` : 'Not known'}
           sub={
-            owedByTutors.overdue
+            !prepaymentRows ? 'Could not load' : owedByTutors.overdue
               ? `${owedByTutors.overdue} late`
               : owedByTutors.awaitingDetails
                 ? `${owedByTutors.awaitingDetails} not asked`
@@ -131,45 +144,36 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
         />
         <Stat
           label="Owed to tutors"
-          value={`${formatEtb(owedToTutors)} ETB`}
-          sub={`${due.length} payout${due.length === 1 ? '' : 's'} due`}
+          value={payoutRows ? `${formatEtb(owedToTutors)} ETB` : 'Not known'}
+          sub={!payoutRows ? 'Could not load' : `${due.length} payout${due.length === 1 ? '' : 's'} due`}
           tone={due.length ? 'warn' : undefined}
         />
-      </div>
+      </div>}
 
-      <Card>
-        <div className="flex flex-wrap items-center gap-1 border-b border-neutral-200 px-4 pt-2">
-          <Tab href="/dashboard/money" active={tab === 'invoices'}>
-            Invoices <Count>{rows.length}</Count>
-          </Tab>
-          <Tab href="/dashboard/money?tab=payouts" active={tab === 'payouts'}>
-            Payouts <Count>{payouts.length}</Count>
-          </Tab>
-          <Tab href="/dashboard/money?tab=prepayments" active={tab === 'prepayments'}>
-            Pre-payments <Count>{prepayments.length}</Count>
-          </Tab>
-          <Tab href="/dashboard/money?tab=unmatched" active={tab === 'unmatched'}>
-            Unmatched payments{' '}
-            {unmatched ? (
-              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium leading-none text-amber-800">
-                {unmatched}
-              </span>
-            ) : (
-              <Count>0</Count>
-            )}
-          </Tab>
-        </div>
+      <Tabs
+        label="Money"
+        items={[
+          { href: '/dashboard/money', label: 'Invoices', active: tab === 'invoices', count: invoices && rows.length },
+          { href: '/dashboard/money?tab=month', label: 'Month', active: tab === 'month' },
+          { href: '/dashboard/money?tab=payouts', label: 'Payouts', active: tab === 'payouts', count: payoutRows && payouts.length },
+          { href: '/dashboard/money?tab=prepayments', label: 'Pre-payments', active: tab === 'prepayments', count: prepaymentRows && prepayments.length },
+          { href: '/dashboard/money?tab=unmatched', label: 'Unmatched payments', active: tab === 'unmatched', count: unmatched, urgent: true },
+        ]}
+      />
 
+      {tab === 'month' ? <MonthView month={month} /> : <Card>
         <div className="p-4">
-          {tab === 'payouts' && <Payouts rows={payouts} />}
-          {tab === 'prepayments' && <Prepayments rows={prepayments} now={now} canAsk={canAsk} />}
+          {tab === 'payouts' && (payoutRows ? <Payouts rows={payouts} /> : <LoadError what="the payouts" />)}
+          {tab === 'prepayments' && (prepaymentRows ? <Prepayments rows={prepayments} now={now} canAsk={canAsk} /> : <LoadError what="the pre-payments" />)}
           {tab === 'unmatched' && <Unmatched />}
           {tab === 'invoices' &&
-            (rows.length === 0 ? (
+            (!invoices ? <LoadError what="the invoices" /> : rows.length === 0 ? (
               <EmptyState>
-                No invoices yet. They are generated once a month, one per active placement.
+                No invoices yet. Once a month, choose the month at the top and tap Make invoices. Each running placement gets one.
               </EmptyState>
             ) : (
+              <>
+              <QueueAllForm count={drafts} />
               <Table>
                 <Thead>
                   <Th>Reference</Th>
@@ -181,8 +185,8 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
                   <Th>Status</Th>
                   <Th align="right">Do</Th>
                 </Thead>
-                <tbody>
-                  {rows.map((i) => {
+                <tbody className="block lg:table-row-group">
+                  {shown.map((i) => {
                     const client = i.clients as unknown as { full_name: string } | null
                     const placement = i.placements as unknown as { candidates: { full_name: string | null } | null } | null
                     const overdue = isOverdue(
@@ -192,24 +196,25 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
                     )
                     const status = invoiceLabel(i.status, overdue)
                     return (
-                      <Tr key={i.id}>
-                        <Td className="font-mono text-xs">{i.reference}</Td>
-                        <Td>{client?.full_name ?? '—'}</Td>
-                        <Td className="text-neutral-500">{placement?.candidates?.full_name ?? '—'}</Td>
-                        <Td className="text-neutral-500">{i.period}</Td>
-                        <Td align="right">{formatEtb(Number(i.gross_cents))}</Td>
-                        <Td className={`text-xs ${overdue ? 'text-red-700' : 'text-neutral-500'}`}>
-                          {i.due_on}
+                      <Tr key={i.id} id={`invoice-${i.id}`}>
+                        <Td className="font-mono text-xs" label="Reference">{i.reference}</Td>
+                        <Td label="Parent" className="font-semibold lg:font-normal">{client?.full_name ?? '—'}</Td>
+                        <Td label="Tutor" className="text-neutral-600">{placement?.candidates?.full_name ?? '—'}</Td>
+                        <Td label="Month" className="text-neutral-600">{i.period}</Td>
+                        <Td align="right" label="Amount">{formatEtb(Number(i.gross_cents))}</Td>
+                        <Td label="Due" className={overdue ? 'font-semibold text-red-700' : 'text-neutral-600'}>
+                          {dayLabel(i.due_on)}
                           {overdue && ' · late'}
                         </Td>
-                        <Td>
+                        <Td label="Status">
                           <Badge tone={status.tone}>{status.label}</Badge>
+                          {i.part_month && i.status === 'draft' && <span className="block text-xs text-amber-800">Part month. Check the amount.</span>}
                         </Td>
                         <Td align="right">
                           {i.status === 'paid' || i.status === 'cancelled' ? (
-                            <span className="text-xs text-neutral-400">—</span>
+                            <span className="hidden text-neutral-500 lg:inline">—</span>
                           ) : (
-                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            <div className="flex flex-wrap items-center gap-2 pt-1 lg:justify-end lg:pt-0">
                               <form action={queueMessage}>
                                 <input type="hidden" name="invoiceId" value={i.id} />
                                 <input type="hidden" name="chase" value={overdue ? '1' : '0'} />
@@ -231,29 +236,11 @@ export default async function MoneyPage({ searchParams }: { searchParams: Promis
                   })}
                 </tbody>
               </Table>
+              </>
             ))}
         </div>
-      </Card>
+      </Card>}
     </PageShell>
   )
 }
 
-function Tab({ href, active, children }: { href: string; active: boolean; children: React.ReactNode }) {
-  return (
-    <Link
-      href={href}
-      aria-current={active ? 'page' : undefined}
-      className={`-mb-px flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-sm transition-colors ${
-        active
-          ? 'border-neutral-900 font-medium text-neutral-900'
-          : 'border-transparent text-neutral-500 hover:text-neutral-900'
-      }`}
-    >
-      {children}
-    </Link>
-  )
-}
-
-function Count({ children }: { children: React.ReactNode }) {
-  return <span className="text-xs font-normal text-neutral-400">{children}</span>
-}

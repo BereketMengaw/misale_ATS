@@ -13,6 +13,9 @@ type Props = {
   confirm?: string
   className?: string
   type?: 'submit' | 'button'
+  /** For a form with two answers: which one this button gives. */
+  name?: string
+  value?: string
 }
 
 /**
@@ -27,12 +30,16 @@ export function Button({
   confirm,
   className = '',
   type = 'submit',
+  name,
+  value,
 }: Props) {
   const { pending } = useFormStatus()
 
   return (
     <button
       type={type}
+      name={name}
+      value={value}
       disabled={pending}
       aria-busy={pending || undefined}
       onClick={confirm ? (e) => { if (!window.confirm(confirm)) e.preventDefault() } : undefined}

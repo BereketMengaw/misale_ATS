@@ -39,7 +39,7 @@ export function Applicants({
       {jobOpen && accepted && (
         <div className="flex flex-wrap items-center gap-4 rounded-md border border-green-200 bg-green-50 p-3">
           <div className="min-w-0 grow">
-            <p className="text-sm font-medium text-green-900">
+            <p className="text-sm font-semibold text-green-900">
               {accepted.name} accepted the commission
             </p>
             <p className="mt-0.5 text-xs text-green-800">
@@ -47,7 +47,7 @@ export function Applicants({
             </p>
           </div>
           <ActionForm action={hire} fields={{ id: jobId, applicationId: accepted.applicationId }}>
-            <Button variant="success" pendingLabel="Hiring…">
+            <Button variant="next" pendingLabel="Hiring…">
               Hire {accepted.name.split(' ')[0]}
             </Button>
           </ActionForm>
@@ -62,7 +62,7 @@ export function Applicants({
             </p>
             {/* The DM cannot be unsent, so the terms are on screen before it goes. */}
             <p className="mt-1 text-xs text-neutral-500">
-              <span className="font-medium text-neutral-700">They will be told:</span> {terms.sentence}
+              <span className="font-semibold text-neutral-700">They will be told:</span> {terms.sentence}
             </p>
           </div>
           <ActionForm action={presentTop} fields={{ id: jobId, size: presentedAny ? 5 : 3 }}>
@@ -90,23 +90,23 @@ export function Applicants({
           return (
             <li
               key={a.applicationId}
-              className={`rounded-md border border-neutral-200 p-3 ${a.rank.excluded ? 'bg-neutral-50 opacity-70' : ''}`}
+              className={`rounded-md border border-neutral-200 p-3 ${a.rank.excluded ? 'bg-neutral-50' : ''}`}
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="text-sm font-medium">
-                    <span className="mr-2 tabular-nums text-neutral-400">{i + 1}.</span>
-                    <Link href={`/dashboard/people/${a.candidateId}`} className="underline underline-offset-2">
+                  <p className="text-sm font-semibold">
+                    <span className="mr-2 tabular-nums text-neutral-500">{i + 1}.</span>
+                    <Link href={`/dashboard/people/${a.candidateId}`} className="inline-flex min-h-11 items-center underline underline-offset-2 lg:min-h-0">
                       {a.name}
                     </Link>
-                    {a.hasCv && <span className="ml-2 text-xs font-normal text-neutral-400">CV</span>}
+                    {a.hasCv && <span className="ml-2 text-xs font-normal text-neutral-500">CV</span>}
                   </p>
                   <p className="mt-0.5 text-xs text-neutral-500">
                     {[a.area, a.phone, a.channelTitle && `via ${a.channelTitle}`].filter(Boolean).join(' · ')}
                   </p>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                   <Badge tone={stage.tone}>{stage.label}</Badge>
                   {a.rank.excluded ? (
                     <Badge tone="neutral">{a.rank.excludedReason}</Badge>
@@ -123,7 +123,7 @@ export function Applicants({
                       key={c.key}
                       className={`rounded px-2 py-0.5 text-xs ${
                         c.points === 0
-                          ? 'bg-neutral-100 text-neutral-400'
+                          ? 'bg-neutral-100 text-neutral-500'
                           : c.points === c.max
                             ? 'bg-green-100 text-green-800'
                             : 'bg-amber-100 text-amber-800'

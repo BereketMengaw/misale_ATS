@@ -15,15 +15,18 @@ export async function SendCard({
   phone,
   body,
   recipient = 'them',
+  next = false,
 }: {
   phone: string | null
   body: string
   recipient?: string
+  /** This message is the next thing to do, so its button is the orange one. */
+  next?: boolean
 }) {
   const qr = phone ? await smsQrDataUrl(phone, body) : null
 
   // Only offer the push once the operator has linked their phone.
-  const { data: linked } = await supabaseAdmin()
+  const { data: linked, error } = await supabaseAdmin()
     .from('operators')
     .select('id')
     .not('telegram_id', 'is', null)
@@ -40,7 +43,7 @@ export async function SendCard({
           {phone && (
             <a
               href={smsUri(phone, body)}
-              className={buttonClass('primary', 'sm')}
+              className={buttonClass(next ? 'next' : 'primary', 'sm')}
             >
               Open in Messages
             </a>
@@ -57,16 +60,18 @@ export async function SendCard({
           )}
         </div>
 
+        {error && <p className="mt-2 text-sm text-red-800">Could not check if your Telegram is linked. The other ways still work.</p>}
+
         {phone && (
           <details className="mt-2">
-            <summary className="cursor-pointer text-xs text-neutral-400">The raw link</summary>
+            <summary className="cursor-pointer py-2 text-xs text-neutral-500">The raw link</summary>
             <CopyBox text={smsUri(phone, body)} label="Copy the link" />
           </details>
         )}
       </div>
 
       {qr && (
-        <figure className="m-0 shrink-0 text-center">
+        <figure className="m-0 hidden shrink-0 text-center sm:block">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={qr}
@@ -75,7 +80,7 @@ export async function SendCard({
             height={110}
             className="rounded border border-neutral-200 bg-white p-1"
           />
-          <figcaption className="mt-1 text-[10px] leading-tight text-neutral-500">
+          <figcaption className="mt-1 text-xs text-neutral-500">
             On a laptop?<br />Scan with your phone
           </figcaption>
         </figure>

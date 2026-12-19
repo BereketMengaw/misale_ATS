@@ -1,3 +1,4 @@
+import { requireOperator } from '@/lib/auth/operator'
 import { notFound } from 'next/navigation'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { PageHeader, PageShell } from '@/components/ui'
@@ -14,6 +15,7 @@ export const dynamic = 'force-dynamic'
  * dashboard.
  */
 export default async function EditJobPage({ params }: { params: Promise<{ id: string }> }) {
+  await requireOperator()
   const { id } = await params
   const jobId = Number(id)
   if (!Number.isInteger(jobId)) notFound()
@@ -25,11 +27,12 @@ export default async function EditJobPage({ params }: { params: Promise<{ id: st
     .select('id, subject, grade, area, days_per_week, hours_per_session, rate_amount, rate_period, gender_pref, starts_on, notes, commission_percent, body_edited, status')
     .eq('id', jobId)
     .maybeSingle()
+    .throwOnError()
   if (!job) notFound()
 
   const [{ count: applicants }, { count: publications }] = await Promise.all([
-    db.from('applications').select('id', { count: 'exact', head: true }).eq('job_post_id', jobId),
-    db.from('post_publications').select('id', { count: 'exact', head: true }).eq('job_post_id', jobId),
+    db.from('applications').select('id', { count: 'exact', head: true }).eq('job_post_id', jobId).throwOnError(),
+    db.from('post_publications').select('id', { count: 'exact', head: true }).eq('job_post_id', jobId).throwOnError(),
   ])
 
   const warnings: string[] = []
@@ -58,7 +61,7 @@ export default async function EditJobPage({ params }: { params: Promise<{ id: st
         subtitle="The facts behind the post. Everything here decides who can apply and what they are paid."
       />
 
-      <ul className="space-y-1 rounded-md border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+      <ul className="list-inside list-disc space-y-1 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
         {warnings.map((w) => (
           <li key={w}>{w}</li>
         ))}

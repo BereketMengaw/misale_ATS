@@ -74,7 +74,7 @@ export function TalentPanel({
               Message {preview.chosen.length}
             </Button>
           </form>
-          <p className="text-xs text-neutral-400">
+          <p className="text-xs text-neutral-500">
             Scores {preview.rules.minScore}+ · at most {preview.rules.maxPerJob} · nobody messaged twice
             in {preview.rules.cooldownDays} days.
           </p>
@@ -98,7 +98,7 @@ export function TalentPanel({
               </li>
             ))}
           </ul>
-          <p className="text-xs text-neutral-400">
+          <p className="text-xs text-neutral-500">
             Scores {preview.rules.minScore}+ · at most {preview.rules.maxPerJob} · nobody messaged twice
             in {preview.rules.cooldownDays} days.
           </p>

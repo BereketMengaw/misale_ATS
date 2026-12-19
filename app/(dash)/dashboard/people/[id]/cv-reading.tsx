@@ -44,7 +44,7 @@ export function CvReadingPanel({
 }) {
   if (!readable) {
     return (
-      <p className="mt-3 border-t border-neutral-100 pt-3 text-xs text-neutral-400">
+      <p className="mt-3 border-t border-neutral-100 pt-3 text-xs text-neutral-500">
         A Word document cannot be read automatically. Open it, or ask them for a PDF.
       </p>
     )
@@ -56,7 +56,7 @@ export function CvReadingPanel({
         <>
           {reading.conflicts.length > 0 && (
             <div className="mb-3">
-              <p className="mb-1 text-xs font-medium text-amber-800">
+              <p className="mb-1 text-xs font-semibold text-amber-800">
                 The CV disagrees with what they answered. Nothing was changed.
               </p>
               <ul className="space-y-1 text-sm">
@@ -64,7 +64,7 @@ export function CvReadingPanel({
                   <li key={c.field} className="flex flex-wrap items-baseline gap-x-2">
                     <span className="text-neutral-500">{CV_FIELD_LABEL[c.field]}</span>
                     <span>{value(c.field, c.profile)}</span>
-                    <span className="text-neutral-400">·</span>
+                    <span className="text-neutral-500">·</span>
                     <span className="text-amber-800">CV says {value(c.field, c.cv)}</span>
                   </li>
                 ))}
@@ -74,7 +74,7 @@ export function CvReadingPanel({
 
           {reading.additions.length > 0 && (
             <div className="mb-3">
-              <p className="mb-1 text-xs font-medium text-neutral-500">
+              <p className="mb-1 text-xs font-semibold text-neutral-500">
                 The CV also mentions. Not added — it would change which jobs they rank for.
               </p>
               <ul className="space-y-1 text-sm">
@@ -90,7 +90,7 @@ export function CvReadingPanel({
 
           {reading.fills.length > 0 && (
             <div className="mb-3">
-              <p className="mb-1 text-xs font-medium text-neutral-500">
+              <p className="mb-1 text-xs font-semibold text-neutral-500">
                 Taken from the CV, into fields they left empty.
               </p>
               <ul className="space-y-1 text-sm">
@@ -105,7 +105,7 @@ export function CvReadingPanel({
           )}
 
           {reading.confirmed.length > 0 && (
-            <p className="mb-3 text-xs text-neutral-400">
+            <p className="mb-3 text-xs text-neutral-500">
               Backed up by the CV: {reading.confirmed.map((f) => CV_FIELD_LABEL[f]).join(', ')}.
             </p>
           )}
@@ -129,7 +129,7 @@ export function CvReadingPanel({
         </ActionForm>
 
         {reading && !stale && readAt && (
-          <span className="text-xs text-neutral-400">
+          <span className="text-xs text-neutral-500">
             Read {when(readAt)}
             {readBy ? ` by ${readBy}` : ''}
           </span>

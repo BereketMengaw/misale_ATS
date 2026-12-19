@@ -1,7 +1,7 @@
 'use client'
 
 import { useActionState, useEffect, useRef, useState } from 'react'
-import { Button } from '@/components/ui'
+import { Button, inputClass } from '@/components/ui'
 import { checkManualMessage, MAX_MANUAL_LENGTH, type Audience } from '@/lib/conversations/compose'
 import { sendManualMessage } from '../actions'
 
@@ -56,7 +56,7 @@ export function Composer({
         value={text}
         onChange={(e) => setText(e.target.value)}
         placeholder={`Write to ${name} in ${language}. It arrives from the bot they already know.`}
-        className="w-full resize-y rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm text-neutral-900 placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none focus:ring-1 focus:ring-neutral-900"
+        className={`resize-y ${inputClass}`}
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3">

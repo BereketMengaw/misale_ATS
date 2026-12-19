@@ -1,8 +1,8 @@
 'use client'
 
-import { useActionState } from 'react'
 import { savePayIn } from './actions'
 import type { PaymentDetails } from '@/lib/settings/payment-details'
+import { useKeptForm } from '@/components/ui/form'
 import { Button } from '@/components/ui/button'
 import { Field, TextInput } from '@/components/ui/field'
 
@@ -12,10 +12,10 @@ import { Field, TextInput } from '@/components/ui/field'
  * the same row.
  */
 export function PayInForm({ details }: { details: PaymentDetails }) {
-  const [state, action] = useActionState(savePayIn, {})
+  const { state, form } = useKeptForm(savePayIn, {} as { error?: string; ok?: string })
 
   return (
-    <form action={action} className="mt-3 space-y-3">
+    <form {...form} className="mt-3 space-y-3">
       <Field label="Name on the account">
         <TextInput name="accountName" defaultValue={details.accountName} placeholder="Misale Tutors" />
       </Field>

@@ -4,7 +4,7 @@ import { getBot } from '@/lib/bot/bot'
 import { logMessage } from '@/lib/bot/log'
 import { applicantsFor } from '@/lib/scoring/board'
 import {
-  commissionAccepted, commissionDeclined, commissionOffer, filledPost,
+  cancelledPost, commissionAccepted, commissionDeclined, commissionOffer, filledPost,
   hired, notChosen, notChosenAfterShortlist, type JobSummary,
 } from './messages'
 import { introductionAm } from '@/lib/messaging/parent'
@@ -14,6 +14,7 @@ export type Release = 'on_hire' | 'after_first_payment' | 'never'
 async function contactRelease(): Promise<Release> {
   const { data } = await supabaseAdmin()
     .from('settings').select('value').eq('key', 'contact_release').maybeSingle()
+    .throwOnError()
   const rule = (data?.value as { rule?: string } | null)?.rule
   return rule === 'on_hire' || rule === 'never' ? rule : 'after_first_payment'
 }
@@ -31,6 +32,7 @@ async function loadJob(jobId: number): Promise<JobRow | null> {
     .select('id, subject, grade, area, days_per_week, rate_amount, rate_period, commission_percent, client_id, status')
     .eq('id', jobId)
     .maybeSingle()
+    .throwOnError()
   if (!data) return null
   return {
     id: data.id,
@@ -76,59 +78,45 @@ export async function presentBatch(
   size: number,
   operatorId: string | null,
 ): Promise<PresentResult> {
-  const db = supabaseAdmin()
   const job = await loadJob(jobId)
   if (!job) return { presented: 0, messaged: 0, error: 'Job not found.' }
 
-  const ranked = await applicantsFor(jobId)
-  const eligible = ranked.filter((a) => !a.rank.excluded && a.status === 'applied')
-  const chosen = eligible.slice(0, size)
+  const eligible = (await applicantsFor(jobId)).filter((a) => !a.rank.excluded && a.status === 'applied')
 
-  if (chosen.length === 0) {
-    return { presented: 0, messaged: 0, error: 'Nobody new to present.' }
+  // Chosen, marked and recorded under one lock. Those messages cannot be
+  // unsent, so only whoever the database gives back is messaged.
+  const { data, error } = await supabaseAdmin().rpc('present_batch', {
+    p_job_id: jobId,
+    p_size: size,
+    p_ranked: eligible.map((a) => ({ id: a.applicationId, score: a.rank.score, breakdown: a.rank.breakdown })),
+    p_operator: operatorId,
+  })
+  if (error) return { presented: 0, messaged: 0, error: error.message }
+
+  const { outcome, application_ids: ids } = (data as { outcome: string; application_ids: number[] }[])[0]
+  if (outcome !== 'asked') {
+    return {
+      presented: 0, messaged: 0,
+      error:
+        outcome === 'just-asked' ? 'You asked tutors a moment ago. Wait a few seconds.'
+        : outcome === 'closed' ? 'This job is not live.'
+        : 'Nobody new to present.',
+    }
   }
-
-  const { data: batch, error: batchError } = await db
-    .from('presentation_batches')
-    .insert({ job_post_id: jobId, size: chosen.length, created_by: operatorId })
-    .select('id')
-    .single()
-  if (batchError || !batch) return { presented: 0, messaged: 0, error: batchError?.message }
-
-  await db.from('presentation_items').insert(
-    chosen.map((a, i) => ({
-      batch_id: batch.id,
-      application_id: a.applicationId,
-      rank_at_time: i + 1,
-      score_at_time: a.rank.score,
-    })),
-  )
+  const chosen = eligible.filter((a) => ids.includes(a.applicationId))
 
   const offer = commissionOffer(job, job.commission_percent)
   let messaged = 0
 
   for (const a of chosen) {
-    const { data: candidate } = await db
-      .from('candidates').select('chat_id').eq('id', a.candidateId).maybeSingle()
-
     const sent = await tell(
-      candidate?.chat_id ?? null,
+      a.chatId,
       offer,
       new InlineKeyboard()
         .text('Accept', `comm:${a.applicationId}:yes`)
         .text('Decline', `comm:${a.applicationId}:no`),
     )
     if (sent) messaged++
-
-    await db
-      .from('applications')
-      .update({
-        status: 'shortlisted',
-        score: a.rank.score,
-        score_breakdown: { breakdown: a.rank.breakdown },
-        commission_percent: job.commission_percent,
-      })
-      .eq('id', a.applicationId)
   }
 
   return { presented: chosen.length, messaged }
@@ -149,6 +137,7 @@ export async function recordCommissionDecision(
     .select('id, job_post_id, status')
     .eq('id', applicationId)
     .maybeSingle()
+    .throwOnError()
   if (!app) return null
 
   // Once a job is decided, a late tap must not reopen anything.
@@ -156,7 +145,7 @@ export async function recordCommissionDecision(
   if (!job || job.status !== 'open') return null
   if (app.status !== 'shortlisted') return null
 
-  await db
+  const { data: recorded } = await db
     .from('applications')
     .update({
       status: accepted ? 'commission_agreed' : 'rejected',
@@ -164,6 +153,10 @@ export async function recordCommissionDecision(
       decided_at: new Date().toISOString(),
     })
     .eq('id', applicationId)
+    .eq('status', 'shortlisted')
+    .select('id')
+    .throwOnError()
+  if (!recorded.length) return null
 
   return accepted ? commissionAccepted(job) : commissionDeclined(job)
 }
@@ -180,6 +173,8 @@ export type HireResult = {
   toldShortlisted?: number
   toldOthers?: number
   parentMessage?: string
+  /** What did not finish after the hire itself was saved. Whole sentences. */
+  problems?: string[]
 }
 
 export async function hireCandidate(applicationId: number, operatorId: string | null): Promise<HireResult> {
@@ -190,6 +185,7 @@ export async function hireCandidate(applicationId: number, operatorId: string | 
     .select('id, job_post_id, candidate_id, status')
     .eq('id', applicationId)
     .maybeSingle()
+    .throwOnError()
   if (!app) return { ok: false, error: 'Application not found.' }
 
   const job = await loadJob(app.job_post_id)
@@ -199,114 +195,159 @@ export async function hireCandidate(applicationId: number, operatorId: string | 
   const release = await contactRelease()
 
   const [{ data: candidate }, { data: client }] = await Promise.all([
-    db.from('candidates').select('id, full_name, phone, chat_id').eq('id', app.candidate_id).maybeSingle(),
+    db.from('candidates').select('id, full_name, phone, telegram_id, chat_id, payout_account').eq('id', app.candidate_id).maybeSingle().throwOnError(),
     job.client_id
-      ? db.from('clients').select('full_name, phone').eq('id', job.client_id).maybeSingle()
+      ? db.from('clients').select('full_name, phone').eq('id', job.client_id).maybeSingle().throwOnError()
       : Promise.resolve({ data: null }),
   ])
 
   const parentName = client?.full_name?.split(' ')[0] ?? 'the family'
 
-  // 1. The hire itself.
-  await db
-    .from('applications')
-    .update({ status: 'hired', decided_at: new Date().toISOString() })
-    .eq('id', applicationId)
+  const parentMessage = candidate
+    ? buildParentIntro(candidate.full_name, candidate.phone, job, release)
+    : undefined
 
-  await db
-    .from('job_posts')
-    .update({
-      status: 'closed_filled',
-      hired_application_id: applicationId,
-      closed_at: new Date().toISOString(),
-    })
-    .eq('id', job.id)
+  // 1. The hire, the placement with its figures frozen, and the parent's
+  //    introduction in "To send": one transaction, won by one tap. Everything
+  //    below messages people, so a second tap must stop here.
+  const { scheduleForHire } = await import('@/lib/placements/service')
+  const { data: hire, error: hireError } = await db.rpc('hire_application', {
+    p_application_id: applicationId,
+    p_schedule: await scheduleForHire(applicationId),
+    p_introduction: parentMessage ?? null,
+  })
+  if (hireError) return { ok: false, error: hireError.message }
 
-  // 2. The placement: the figures as agreed, frozen away from later edits.
-  const { createPlacementFromHire } = await import('@/lib/placements/service')
-  const placementId = await createPlacementFromHire(applicationId)
+  const { outcome, placement_id: placementId } = (hire as { outcome: string; placement_id: number | null }[])[0]
+  if (outcome === 'already') return { ok: true }
+  if (outcome !== 'hired') return { ok: false, error: 'This job is already closed.' }
 
-  // 2b. The pre-payment becomes a real debt here, not a sentence in a message.
+  // The hire is saved. From here one failed step must not stop the others.
+  const problems: string[] = []
+  const then = async (problem: string, work: () => Promise<void>) => {
+    try {
+      await work()
+    } catch (err) {
+      console.error('after the hire:', problem, err instanceof Error ? err.message : err)
+      problems.push(problem)
+    }
+  }
+
+  // 2. The pre-payment becomes a real debt here, not a sentence in a message.
   //     It used to exist only as words in `hired()` below, which meant nothing
   //     recorded who owed it or whether it ever arrived. Raised before the hire
   //     message goes out so the figure the tutor reads is the figure on the row.
-  if (placementId) {
+  let prepaymentId: number | null = null
+  await then('The pre-payment was not raised. Raise it on Money.', async () => {
     const { createPrepaymentForPlacement } = await import('@/lib/prepayments/service')
-    const raised = await createPrepaymentForPlacement(placementId)
+    const raised = await createPrepaymentForPlacement(placementId!)
     // An hourly placement with no schedule yet cannot be priced. It is picked
     // up from the Money page once the schedule is agreed; a hire must not fail
     // over it, and the tutor is not chased for a figure nobody has computed.
-    if (!raised.ok) console.warn('pre-payment not raised at hire:', raised.reason)
-  }
+    if (raised.ok) prepaymentId = raised.prepaymentId
+    else console.warn('pre-payment not raised at hire:', raised.reason)
+  })
 
   // 3. Tell the tutor who got it, then where to send the pre-payment. The hire
   //     message quotes the figure and the deadline; on its own that is the old
   //     hand-sent message all over again, which had to end "call us for detail"
   //     because it never carried an account number.
-  await tell(
+  const told = await tell(
     candidate?.chat_id ?? null,
     hired(job, parentName, job.commission_percent, release, client?.phone ?? null),
   )
+  if (!told) problems.push('The tutor could not be told on Telegram. Call them.')
 
-  if (placementId) {
-    const { data: pre } = await db
-      .from('prepayments').select('id').eq('placement_id', placementId).maybeSingle()
-    if (pre) {
+  if (prepaymentId !== null) {
+    const owed = prepaymentId
+    await then('The tutor was not asked for the pre-payment. Ask from Money.', async () => {
       const { notifyPrepayment } = await import('@/lib/prepayments/service')
-      await notifyPrepayment(pre.id)
-    }
+      await notifyPrepayment(owed)
+    })
+  }
 
-    // And where THEY are paid. Asked now, while there is a reason to ask —
-    // `payouts` has always known what a tutor is owed and never where to send
-    // it, which left the operator remembering it or asking by hand.
-    const { data: tutor } = await db
-      .from('candidates')
-      .select('telegram_id, chat_id, payout_account')
-      .eq('id', app.candidate_id)
-      .maybeSingle()
-
-    if (tutor?.chat_id && !tutor.payout_account) {
-      const { askForPayoutDetails } = await import('@/lib/bot/flows/payout')
-      await askForPayoutDetails(tutor.telegram_id, tutor.chat_id)
-    }
+  // And where THEY are paid. Asked now, while there is a reason to ask —
+  // `payouts` has always known what a tutor is owed and never where to send
+  // it, which left the operator remembering it or asking by hand.
+  if (candidate?.chat_id && !candidate.payout_account) {
+    const { askForPayoutDetails } = await import('@/lib/bot/flows/payout')
+    await askForPayoutDetails(candidate.telegram_id, candidate.chat_id)
   }
 
   // 4. Close out everyone else. Nobody is left waiting on a reply that never comes.
-  const { data: others } = await db
-    .from('applications')
-    .select('id, status, candidates(chat_id)')
-    .eq('job_post_id', job.id)
-    .neq('id', applicationId)
-
   let toldShortlisted = 0
   let toldOthers = 0
 
-  for (const other of others ?? []) {
-    const chatId = (other.candidates as unknown as { chat_id: number | null } | null)?.chat_id ?? null
-    const wasShortlisted = other.status === 'shortlisted' || other.status === 'commission_agreed'
-
-    const sent = await tell(chatId, wasShortlisted ? notChosenAfterShortlist(job) : notChosen(job))
-    if (sent) wasShortlisted ? toldShortlisted++ : toldOthers++
-
-    await db
+  await then('Some other applicants were not told.', async () => {
+    const { data: others } = await db
       .from('applications')
-      .update({
-        status: wasShortlisted ? 'rejected' : 'pooled',
-        closed_message_at: sent ? new Date().toISOString() : null,
-      })
-      .eq('id', other.id)
-  }
+      .select('id, status, candidates(chat_id)')
+      .eq('job_post_id', job.id)
+      .neq('id', applicationId)
+      .throwOnError()
+
+    for (const other of others) {
+      const chatId = (other.candidates as unknown as { chat_id: number | null } | null)?.chat_id ?? null
+      const wasShortlisted = other.status === 'shortlisted' || other.status === 'commission_agreed'
+
+      const sent = await tell(chatId, wasShortlisted ? notChosenAfterShortlist(job) : notChosen(job))
+      if (sent) wasShortlisted ? toldShortlisted++ : toldOthers++
+
+      const { error } = await db
+        .from('applications')
+        .update({
+          status: wasShortlisted ? 'rejected' : 'pooled',
+          closed_message_at: sent ? new Date().toISOString() : null,
+        })
+        .eq('id', other.id)
+      if (error) console.error(`application ${other.id} was told but not closed`, error.message)
+    }
+  })
 
   // 5. Rewrite every channel post in place: it keeps its views and position.
   const posts = await markPostsFilled(job.id)
+  if (posts.postsFailed > 0) problems.push('Some channel posts still look open. Change them by hand.')
 
   return {
     ok: true,
     ...posts,
     toldShortlisted,
     toldOthers,
-    parentMessage: candidate ? buildParentIntro(candidate.full_name, candidate.phone, job, release) : undefined,
+    parentMessage,
+    problems,
   }
+}
+
+/**
+ * The introduction for a parent who was added after the hire. Once per
+ * placement: the database refuses a second, so this is safe to repeat.
+ */
+export async function queueIntroduction(placementId: number): Promise<boolean> {
+  const db = supabaseAdmin()
+
+  const { data: p } = await db
+    .from('placements')
+    .select('id, job_post_id, status, contacts_released_at, candidates(full_name, phone), clients(id, full_name, phone)')
+    .eq('id', placementId)
+    .maybeSingle()
+    .throwOnError()
+  if (!p || p.status === 'ended') return false
+
+  const tutor = p.candidates as unknown as { full_name: string | null; phone: string | null } | null
+  const client = p.clients as unknown as { id: number; full_name: string; phone: string | null } | null
+  const job = await loadJob(p.job_post_id)
+  if (!tutor || !client || !job) return false
+
+  const release = p.contacts_released_at ? 'on_hire' : await contactRelease()
+  const { error } = await db.from('outbox').insert({
+    purpose: 'introduction',
+    recipient: client.full_name,
+    phone: client.phone,
+    body: buildParentIntro(tutor.full_name, tutor.phone, job, release),
+    client_id: client.id,
+    placement_id: p.id,
+  })
+  return !error || error.code === '23505'
 }
 
 /** Amharic: this is the one message in the system a family actually reads. */
@@ -324,23 +365,33 @@ function buildParentIntro(
   )
 }
 
+type PostsResult = { postsEdited: number; postsFailed: number }
+
+export const markPostsFilled = (jobId: number): Promise<PostsResult> => rewritePosts(jobId, filledPost)
+
 /**
- * Edit each channel post to TUTOR ASSIGNED and take the Apply button off. Editing in
- * place keeps the post's views and position; deleting and reposting loses both.
+ * Rewrite each channel post and take the Apply button off. Editing in place
+ * keeps the post's views and position; deleting and reposting loses both.
  */
-export async function markPostsFilled(jobId: number): Promise<{ postsEdited: number; postsFailed: number }> {
+async function rewritePosts(jobId: number, rewrite: (body: string) => string): Promise<PostsResult> {
   const db = supabaseAdmin()
 
-  const { data: job } = await db.from('job_posts').select('body').eq('id', jobId).maybeSingle()
-  const { data: publications } = await db
-    .from('post_publications')
-    .select('id, message_id, channels(chat_id)')
-    .eq('job_post_id', jobId)
-    .not('message_id', 'is', null)
+  const [{ data: job, error: jobError }, { data: publications, error }] = await Promise.all([
+    db.from('job_posts').select('body').eq('id', jobId).maybeSingle(),
+    db
+      .from('post_publications')
+      .select('id, message_id, channels(chat_id)')
+      .eq('job_post_id', jobId)
+      .not('message_id', 'is', null),
+  ])
+  if (jobError || error) {
+    // Not knowing is a failure. "Nothing to change" would leave the posts open.
+    console.error('could not read the channel posts', (jobError ?? error)!.message)
+    return { postsEdited: 0, postsFailed: 1 }
+  }
+  if (!job || !publications.length) return { postsEdited: 0, postsFailed: 0 }
 
-  if (!job || !publications?.length) return { postsEdited: 0, postsFailed: 0 }
-
-  const body = filledPost(job.body)
+  const body = rewrite(job.body)
   let postsEdited = 0
   let postsFailed = 0
 
@@ -359,7 +410,7 @@ export async function markPostsFilled(jobId: number): Promise<{ postsEdited: num
       if (detail.includes('not modified')) {
         postsEdited++
       } else {
-        console.error('could not mark post filled', detail)
+        console.error('could not rewrite a closed post', detail)
         await db.from('post_publications').update({ error: detail }).eq('id', p.id)
         postsFailed++
       }
@@ -367,4 +418,44 @@ export async function markPostsFilled(jobId: number): Promise<{ postsEdited: num
   }
 
   return { postsEdited, postsFailed }
+}
+
+// ---------------------------------------------------------------------------
+// Closing a job nobody was hired for
+// ---------------------------------------------------------------------------
+
+export type CloseResult =
+  | { ok: true; postsEdited: number; postsFailed: number; byHand: number; waiting: number }
+  | { ok: false; error: string }
+
+/**
+ * Close without a hire. Running it again on a job closed this way only retries
+ * the channel posts, which is what to do when Telegram failed the first time.
+ */
+export async function closeJobWithReason(jobId: number, reason: string): Promise<CloseResult> {
+  const db = supabaseAdmin()
+
+  const { data: closed, error } = await db
+    .from('job_posts')
+    .update({ status: 'closed_cancelled', close_reason: reason, closed_at: new Date().toISOString() })
+    .eq('id', jobId)
+    .in('status', ['draft', 'open', 'expired'])
+    .select('id')
+  if (error) return { ok: false, error: error.message }
+
+  if (!closed?.length) {
+    const { data: job } = await db.from('job_posts').select('status').eq('id', jobId).maybeSingle().throwOnError()
+    if (!job) return { ok: false, error: 'That job was not found.' }
+    if (job.status !== 'closed_cancelled') return { ok: false, error: 'A tutor was hired, so this job is already closed.' }
+  }
+
+  const posts = await rewritePosts(jobId, cancelledPost)
+
+  const [{ count: byHand }, { count: waiting }] = await Promise.all([
+    db.from('post_publications').select('id', { count: 'exact', head: true })
+      .eq('job_post_id', jobId).is('message_id', null).not('posted_at', 'is', null).throwOnError(),
+    db.from('applications').select('id', { count: 'exact', head: true })
+      .eq('job_post_id', jobId).in('status', ['shortlisted', 'presented', 'commission_agreed']).throwOnError(),
+  ])
+  return { ok: true, ...posts, byHand: byHand ?? 0, waiting: waiting ?? 0 }
 }

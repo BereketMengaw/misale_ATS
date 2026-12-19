@@ -1,8 +1,11 @@
+import { requireOperator } from '@/lib/auth/operator'
 import Link from 'next/link'
 import { supabaseAdmin } from '@/lib/supabase/admin'
+import { allRows } from '@/lib/supabase/rows'
 import { describeSchedule, type Schedule } from '@/lib/placements/schedule'
 import { genderExcluded } from '@/lib/scoring/rank'
 import { formatEtb } from '@/lib/money/commission'
+import { CLOSE_REASONS } from '@/lib/placements/options'
 import { rateSuffix } from '@/lib/ui/labels'
 import { Button } from '@/components/ui/button'
 import {
@@ -11,17 +14,19 @@ import {
   Card,
   EmptyState,
   ErrorNote,
-  GroupLabel,
   LinkButton,
   PageHeader,
   PageShell,
+  Row,
   Rows,
+  Tabs,
 } from '@/components/ui'
+import { inputClass } from '@/components/ui/styles'
 import { hire, presentTop } from './actions'
 
 export const dynamic = 'force-dynamic'
 
-type Phase = 'draft' | 'live' | 'filled'
+type Phase = 'draft' | 'live' | 'filled' | 'closed'
 
 type JobRow = {
   id: number
@@ -36,6 +41,9 @@ type JobRow = {
   generatedBy: string
   clientName: string | null
   tutorName: string | null
+  ended: boolean
+  outOfDays: boolean
+  closeReason: string | null
   schedule: Schedule | null
   applicants: number
   asked: number
@@ -50,11 +58,21 @@ const PHASES: { key: Phase; label: string; note: string }[] = [
   { key: 'live', label: 'Live', note: 'taking applications' },
   // The key stays 'filled' — it is a URL parameter, and /dashboard/placements
   // redirects to it. Only the word on screen changes.
-  { key: 'filled', label: 'Tutor assigned', note: 'running placements' },
+  { key: 'filled', label: 'Tutor assigned', note: 'placements' },
+  { key: 'closed', label: 'Closed', note: 'nobody was hired' },
 ]
 
 function ageInDays(iso: string): number {
   return Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000)
+}
+
+type AppRow = {
+  id: number; job_post_id: number; status: string
+  candidates: { full_name: string | null; gender: string | null } | null
+}
+type PlacementRow = {
+  job_post_id: number; status: string; schedule: Schedule | null
+  candidates: { full_name: string | null } | null
 }
 
 export default async function JobsPage({
@@ -62,24 +80,28 @@ export default async function JobsPage({
 }: {
   searchParams: Promise<{ q?: string; phase?: string }>
 }) {
+  await requireOperator()
   const { q = '', phase } = await searchParams
   const db = supabaseAdmin()
 
-  const { data: jobs, error } = await db
+  // Without the jobs or their applicants, every button below would be a guess.
+  const { data: jobs } = await db
     .from('job_posts')
     .select(
-      'id, subject, grade, area, days_per_week, rate_amount, rate_period, status, approved_at, created_at, generated_by, gender_pref, clients(full_name)',
+      'id, subject, grade, area, days_per_week, rate_amount, rate_period, status, approved_at, created_at, expires_at, close_reason, generated_by, gender_pref, clients(full_name)',
     )
     .order('created_at', { ascending: false })
+    .throwOnError()
 
   const ids = (jobs ?? []).map((j) => j.id)
 
-  const [{ data: apps }, { data: placements }] = ids.length
+  // Every row: a thousand applications in, the counts would quietly stop growing.
+  const [apps, placements] = ids.length
     ? await Promise.all([
-        db.from('applications').select('id, job_post_id, status, candidates(full_name, gender)').in('job_post_id', ids),
-        db.from('placements').select('job_post_id, schedule, candidates(full_name)').in('job_post_id', ids),
+        allRows<AppRow>((a, b) => db.from('applications').select('id, job_post_id, status, candidates(full_name, gender)').in('job_post_id', ids).order('id').range(a, b)),
+        allRows<PlacementRow>((a, b) => db.from('placements').select('job_post_id, status, schedule, candidates(full_name)').in('job_post_id', ids).order('id').range(a, b)),
       ])
-    : [{ data: [] }, { data: [] }]
+    : [[], []]
 
   const prefByJob = new Map((jobs ?? []).map((j) => [j.id, j.gender_pref as string | null]))
 
@@ -92,10 +114,10 @@ export default async function JobsPage({
   }
 
   const counts = new Map<number, Bucket>()
-  for (const a of apps ?? []) {
+  for (const a of apps) {
     const bucket: Bucket =
       counts.get(a.job_post_id) ?? { total: 0, asked: 0, eligible: 0, barred: null, accepted: null }
-    const c = a.candidates as unknown as { full_name: string | null; gender: string | null } | null
+    const c = a.candidates
     bucket.total += 1
 
     if (['shortlisted', 'presented', 'commission_agreed', 'hired'].includes(a.status)) {
@@ -114,11 +136,12 @@ export default async function JobsPage({
   }
 
   const placementByJob = new Map(
-    (placements ?? []).map((p) => [
+    placements.map((p) => [
       p.job_post_id,
       {
-        tutor: (p.candidates as unknown as { full_name: string | null } | null)?.full_name ?? null,
-        schedule: p.schedule as Schedule | null,
+        tutor: p.candidates?.full_name ?? null,
+        schedule: p.schedule,
+        ended: p.status === 'ended',
       },
     ]),
   )
@@ -140,13 +163,16 @@ export default async function JobsPage({
       generatedBy: j.generated_by,
       clientName: client?.full_name ?? null,
       tutorName: placement?.tutor ?? null,
+      ended: placement?.ended ?? false,
+      outOfDays: j.status === 'open' && j.expires_at !== null && new Date(j.expires_at) < new Date(),
+      closeReason: CLOSE_REASONS.find((r) => r.value === j.close_reason)?.label ?? null,
       schedule: placement?.schedule ?? null,
       applicants: bucket.total,
       asked: bucket.asked,
       eligible: bucket.eligible,
       barred: bucket.barred,
       accepted: bucket.accepted,
-      phase: j.status === 'open' ? 'live' : j.status === 'draft' ? 'draft' : 'filled',
+      phase: j.status === 'open' ? 'live' : j.status === 'draft' ? 'draft' : j.status === 'closed_filled' ? 'filled' : 'closed',
     }
   })
 
@@ -168,49 +194,52 @@ export default async function JobsPage({
       <PageHeader
         title="Jobs"
         subtitle={`${rows.length} job${rows.length === 1 ? '' : 's'}, grouped by where they are.`}
-        action={<LinkButton href="/dashboard/jobs/new">New job post</LinkButton>}
+        action={<LinkButton href="/dashboard/jobs/new">New job</LinkButton>}
       />
 
-      <div className="flex flex-wrap items-center gap-3">
-        <form className="flex items-center gap-2">
+      <div className="space-y-3">
+        <form className="flex max-w-md gap-2" role="search">
           {phase && <input type="hidden" name="phase" value={phase} />}
           <input
             name="q"
             defaultValue={q}
             aria-label="Search jobs"
             placeholder="Search subject, area or parent"
-            className="w-72 rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-sm placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none"
+            className={inputClass}
           />
-          <Button variant="secondary" size="sm">Search</Button>
+          <Button variant="secondary">Search</Button>
         </form>
 
-        <div className="flex flex-wrap items-center gap-1">
-          <Pill href={q ? `/dashboard/jobs?q=${encodeURIComponent(q)}` : '/dashboard/jobs'} active={!phase}>
-            All {rows.length}
-          </Pill>
-          {PHASES.map((p) => (
-            <Pill
-              key={p.key}
-              href={`/dashboard/jobs?phase=${p.key}${q ? `&q=${encodeURIComponent(q)}` : ''}`}
-              active={phase === p.key}
-            >
-              {p.label} {rows.filter((r) => r.phase === p.key).length}
-            </Pill>
-          ))}
-        </div>
+        <Tabs
+          label="Jobs by stage"
+          items={[
+            { href: q ? `/dashboard/jobs?q=${encodeURIComponent(q)}` : '/dashboard/jobs', label: 'All', active: !phase, count: rows.length },
+            ...PHASES.map((p) => ({
+              href: `/dashboard/jobs?phase=${p.key}${q ? `&q=${encodeURIComponent(q)}` : ''}`,
+              label: p.label,
+              active: phase === p.key,
+              count: rows.filter((r) => r.phase === p.key).length,
+            })),
+          ]}
+        />
       </div>
 
-      {error && <ErrorNote>{error.message}</ErrorNote>}
-
-      {!error && rows.length === 0 && (
-        <EmptyState action={<LinkButton href="/dashboard/jobs/new">New job post</LinkButton>}>
-          No jobs yet. A job post is where everything else starts.
+      {rows.length === 0 && (
+        <EmptyState action={<LinkButton href="/dashboard/leads" variant="next">Go to Leads</LinkButton>}>
+          No jobs yet. The easy way to make one is from a parent&rsquo;s call: open the lead and tap
+          &ldquo;Make the job&rdquo;.
         </EmptyState>
       )}
 
-      {!error && rows.length > 0 && matching.length === 0 && (
+      {rows.length > 0 && matching.length === 0 && (
         <EmptyState action={<LinkButton href="/dashboard/jobs" variant="secondary">Clear the search</LinkButton>}>
           Nothing matches &ldquo;{q}&rdquo;.
+        </EmptyState>
+      )}
+
+      {rows.length > 0 && matching.length > 0 && visible.every((p) => matching.every((r) => r.phase !== p.key)) && (
+        <EmptyState action={<LinkButton href="/dashboard/jobs" variant="secondary">Show all jobs</LinkButton>}>
+          {phase === 'filled' ? 'No placements yet. One starts when you hire a tutor for a live job.' : 'No jobs at this stage.'}
         </EmptyState>
       )}
 
@@ -218,10 +247,11 @@ export default async function JobsPage({
         const group = matching.filter((r) => r.phase === p.key)
         if (group.length === 0) return null
         return (
-          <section key={p.key} className="space-y-2">
-            <GroupLabel>
-              {p.label} · {group.length} · {p.note}
-            </GroupLabel>
+          <section key={p.key}>
+            <h2 className="mb-2 font-display text-xl font-bold">
+              {p.label}{' '}
+              <span className="font-sans text-sm font-semibold text-neutral-600">{group.length} · {p.note}</span>
+            </h2>
             <Card>
               <Rows>
                 {group.map((job) => (
@@ -236,49 +266,35 @@ export default async function JobsPage({
   )
 }
 
-function Pill({ href, active, children }: { href: string; active: boolean; children: React.ReactNode }) {
-  return (
-    <Link
-      href={href}
-      className={`rounded-md px-3 py-1.5 text-xs transition-colors ${
-        active
-          ? 'bg-neutral-900 font-medium text-white'
-          : 'border border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50'
-      }`}
-    >
-      {children}
-    </Link>
-  )
-}
-
 /**
  * One job, and what it is waiting for. The nudge belongs in the list: a job
  * that needs a shortlist should say so before it is opened, not after.
  */
 function JobLine({ job }: { job: JobRow }) {
   return (
-    <div className="flex flex-wrap items-center gap-4 p-4">
+    <Row>
       <div className="min-w-0 grow">
-        <p className="text-sm font-medium">
+        <p className="font-semibold">
           <Link href={`/dashboard/jobs/${job.id}`} className="hover:underline hover:underline-offset-2">
             {job.subject} · {job.grade}
           </Link>
           {job.phase === 'filled' && (job.tutorName || job.clientName) && (
-            <span className="ml-2 font-normal text-neutral-500">
+            <span className="ml-2 font-normal text-neutral-600">
               {job.tutorName ?? 'Tutor'} &rarr; {job.clientName ?? 'no parent'}
             </span>
           )}
         </p>
-        <p className="mt-0.5 text-xs text-neutral-500">{summarise(job)}</p>
+        <p className="mt-0.5 text-sm text-neutral-600">{summarise(job)}</p>
       </div>
       <Signal job={job} />
-    </div>
+    </Row>
   )
 }
 
 function summarise(job: JobRow): string {
   const base = `${job.area} · ${job.daysPerWeek}×/week · ${job.rate}`
   if (job.phase === 'filled') return `${base} · ${describeSchedule(job.schedule)}`
+  if (job.phase === 'closed') return [base, job.closeReason].filter(Boolean).join(' · ')
   if (job.phase === 'draft') {
     return job.approvedAt ? base : `${base} · written by ${job.generatedBy}`
   }
@@ -293,14 +309,14 @@ function summarise(job: JobRow): string {
 function Signal({ job }: { job: JobRow }) {
   if (job.phase === 'draft') {
     return job.approvedAt ? (
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center justify-between gap-3">
         <Badge tone="green">Approved</Badge>
         <LinkButton href={`/dashboard/jobs/${job.id}#publishing`} size="sm">
           Publish
         </LinkButton>
       </div>
     ) : (
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center justify-between gap-3">
         <Badge>Draft</Badge>
         <LinkButton href={`/dashboard/jobs/${job.id}`} variant="secondary" size="sm">
           Review
@@ -310,12 +326,23 @@ function Signal({ job }: { job: JobRow }) {
   }
 
   if (job.phase === 'filled') {
-    return <Badge tone="solid-green">Filled</Badge>
+    return <div className="shrink-0">{job.ended ? <Badge tone="faded">Ended</Badge> : <Badge tone="solid-green">Running</Badge>}</div>
+  }
+
+  if (job.phase === 'closed') return <div className="shrink-0"><Badge tone="faded">{job.status === 'expired' ? 'Expired' : 'Closed'}</Badge></div>
+
+  if (job.outOfDays && !job.accepted) {
+    return (
+      <div className="flex shrink-0 items-center justify-between gap-3">
+        <Badge tone="amber">Out of days</Badge>
+        <LinkButton href={`/dashboard/jobs/${job.id}`} variant="secondary" size="sm">Open</LinkButton>
+      </div>
+    )
   }
 
   if (job.accepted) {
     return (
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center justify-between gap-3">
         <Badge tone="green">Ready to hire</Badge>
         <ActionForm action={hire} fields={{ id: job.id, applicationId: job.accepted.applicationId }}>
           <Button variant="success" size="sm" pendingLabel="Hiring…">
@@ -328,7 +355,7 @@ function Signal({ job }: { job: JobRow }) {
 
   if (job.applicants > 0 && job.asked === 0 && job.eligible === 0) {
     return (
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center justify-between gap-3">
         <Badge tone="amber">Nobody you can ask</Badge>
         <LinkButton href={`/dashboard/jobs/${job.id}`} variant="secondary" size="sm">
           Review
@@ -339,10 +366,15 @@ function Signal({ job }: { job: JobRow }) {
 
   if (job.eligible > 0 && job.asked === 0) {
     return (
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center justify-between gap-3">
         <Badge tone="blue">Needs a shortlist</Badge>
         <ActionForm action={presentTop} fields={{ id: job.id, size: Math.min(3, job.eligible) }}>
-          <Button variant="primary" size="sm" pendingLabel="Asking…">
+          <Button
+            variant="primary"
+            size="sm"
+            pendingLabel="Asking…"
+            confirm={`Message ${Math.min(3, job.eligible)} tutor(s) about this job? Open the job first to read the terms. This cannot be unsent.`}
+          >
             Ask top {Math.min(3, job.eligible)}
           </Button>
         </ActionForm>
@@ -352,7 +384,7 @@ function Signal({ job }: { job: JobRow }) {
 
   if (job.applicants === 0 && ageInDays(job.createdAt) >= 7) {
     return (
-      <div className="flex items-center gap-3">
+      <div className="flex shrink-0 items-center justify-between gap-3">
         <Badge tone="amber">Going quiet</Badge>
         <LinkButton href={`/dashboard/jobs/${job.id}#pool`} variant="secondary" size="sm">
           Try the pool
@@ -361,5 +393,5 @@ function Signal({ job }: { job: JobRow }) {
     )
   }
 
-  return <span className="text-xs text-neutral-400">Nothing to do</span>
+  return <span className="text-sm text-neutral-600">Nothing to do</span>
 }

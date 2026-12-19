@@ -101,6 +101,66 @@ export function parsePeriod(period: string): { year: number; month: number } | n
   return month >= 1 && month <= 12 ? { year: Number(m[1]), month } : null
 }
 
+export type PlacementDates = {
+  status: string
+  /** When lessons were agreed to start, if anybody wrote it down. */
+  startsOn: string | null
+  /** The day of the hire. Stands in for a missing start date. */
+  hiredOn: string
+  endsOn: string | null
+}
+
+export type BillingDecision =
+  /** `check` says why a person should look before the bill goes out. */
+  | { bill: true; check: string | null }
+  | { bill: false; reason: string }
+
+/**
+ * Whether a month is billed at all, from the dates alone. Days are YYYY-MM-DD.
+ *
+ * A month that lessons only partly cover is billed in full, as it always was,
+ * and marked. How to bill part of a month is the owner's rule to choose.
+ */
+export function billingDecision(p: PlacementDates, period: string): BillingDecision {
+  const start = p.startsOn ?? p.hiredOn
+  if (start.slice(0, 7) > period) {
+    return {
+      bill: false,
+      reason: p.startsOn
+        ? `lessons start on ${p.startsOn}`
+        : `the tutor was hired later, on ${p.hiredOn}. If lessons began before, set the start date`,
+    }
+  }
+
+  if (p.status === 'ended') {
+    if (!p.endsOn) return { bill: false, reason: 'it ended and no last day was recorded' }
+    if (p.endsOn.slice(0, 7) < period) return { bill: false, reason: `lessons ended on ${p.endsOn}` }
+  } else if (p.status !== 'active') {
+    return { bill: false, reason: 'lessons are not running' }
+  }
+
+  const checks: string[] = []
+  if (start.slice(0, 7) === period && start.slice(8) !== '01') {
+    checks.push(
+      p.startsOn
+        ? `lessons started on ${p.startsOn}`
+        : `the tutor was hired on ${p.hiredOn} and no start date is set`,
+    )
+  }
+  if (p.endsOn?.slice(0, 7) === period && p.endsOn !== lastDayOf(period)) {
+    checks.push(`lessons ${p.status === 'ended' ? 'ended' : 'were to end'} on ${p.endsOn}`)
+  }
+  if (p.status === 'active' && p.endsOn && p.endsOn.slice(0, 7) < period) {
+    checks.push(`the agreed end was ${p.endsOn}, but it was never ended`)
+  }
+  return { bill: true, check: checks.length > 0 ? checks.join(' and ') : null }
+}
+
+function lastDayOf(period: string): string {
+  const [year, month] = period.split('-').map(Number)
+  return new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10)
+}
+
 /** Issued on a date, payable within N days. */
 export function dueDate(issuedOn: Date, dueInDays: number): Date {
   const d = new Date(issuedOn)

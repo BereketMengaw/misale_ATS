@@ -50,7 +50,7 @@ export async function PublishPanel({
               <li key={p.id} className="rounded-md border border-neutral-200 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <p className="text-sm font-medium">{title}</p>
+                    <p className="text-sm font-semibold">{title}</p>
                     <p className="text-xs text-neutral-500">
                       {p.posted_at
                         ? `Posted ${new Date(p.posted_at).toLocaleString()}`
@@ -103,17 +103,17 @@ export async function PublishPanel({
           <ul className="space-y-1">
             {available.map((c) => (
               <li key={c.id}>
-                <label className="flex items-center gap-2 text-sm">
+                <label className="flex min-h-11 items-center gap-3 text-sm">
                   <input type="checkbox" name="channelIds" value={c.id} defaultChecked />
                   <span>{c.title}</span>
-                  <span className="text-xs text-neutral-400">
+                  <span className="text-xs text-neutral-500">
                     {c.kind === 'bot_admin' ? 'auto' : 'copy pack'}
                   </span>
                 </label>
               </li>
             ))}
           </ul>
-          <Button variant="primary" pendingLabel="Publishing…">
+          <Button variant="next" pendingLabel="Publishing…">
             Publish
           </Button>
         </form>

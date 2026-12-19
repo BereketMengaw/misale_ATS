@@ -158,6 +158,11 @@ export function filledPost(originalBody: string): string {
   return `✅ TUTOR ASSIGNED\n\n${strikeHeader(originalBody)}`
 }
 
+/** What a channel post becomes when the job is closed and nobody was hired. */
+export function cancelledPost(originalBody: string): string {
+  return `❌ JOB CLOSED\n\n${strikeHeader(originalBody)}`
+}
+
 /** Keep the post recognisable, but make the first line unmistakable. */
 function strikeHeader(body: string): string {
   const [first, ...rest] = body.split('\n')

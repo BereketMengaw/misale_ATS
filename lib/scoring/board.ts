@@ -1,3 +1,4 @@
+import { requireOperator } from '@/lib/auth/operator'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { compareRanked, DEFAULT_WEIGHTS, rank, type RankResult, type Weights } from './rank'
 import type { Availability } from '@/lib/candidates/availability'
@@ -9,6 +10,7 @@ export async function rankingWeights(): Promise<Weights> {
     .select('value')
     .eq('key', 'ranking_weights')
     .maybeSingle()
+    .throwOnError()
 
   const stored = (data?.value ?? {}) as Partial<Weights>
   return { ...DEFAULT_WEIGHTS, ...stored }
@@ -17,6 +19,7 @@ export async function rankingWeights(): Promise<Weights> {
 export type Applicant = {
   applicationId: number
   candidateId: number
+  chatId: number | null
   status: string
   appliedAt: string
   name: string
@@ -35,6 +38,7 @@ type Row = {
   candidate_id: number
   candidates: {
     id: number
+    chat_id: number | null
     full_name: string | null
     phone: string | null
     area: string | null
@@ -57,6 +61,7 @@ type Row = {
  * changing a weight in settings reorders the board immediately.
  */
 export async function applicantsFor(jobId: number): Promise<Applicant[]> {
+  await requireOperator()
   const db = supabaseAdmin()
 
   const [{ data: job }, weights] = await Promise.all([
@@ -64,7 +69,8 @@ export async function applicantsFor(jobId: number): Promise<Applicant[]> {
       .from('job_posts')
       .select('subject, grade, area, days_per_week, gender_pref')
       .eq('id', jobId)
-      .maybeSingle(),
+      .maybeSingle()
+      .throwOnError(),
     rankingWeights(),
   ])
   if (!job) return []
@@ -73,11 +79,12 @@ export async function applicantsFor(jobId: number): Promise<Applicant[]> {
     .from('applications')
     .select(
       'id, status, created_at, candidate_id, ' +
-        'candidates(id, full_name, phone, area, subjects, grades, availability, experience, education, gender, rating, completeness, cv_path), ' +
+        'candidates(id, chat_id, full_name, phone, area, subjects, grades, availability, experience, education, gender, rating, completeness, cv_path), ' +
         'post_publications(channels(title))',
     )
     .eq('job_post_id', jobId)
     .returns<Row[]>()
+    .throwOnError()
 
   const rankable = {
     subject: job.subject,
@@ -94,6 +101,7 @@ export async function applicantsFor(jobId: number): Promise<Applicant[]> {
       return {
         applicationId: row.id,
         candidateId: c.id,
+        chatId: c.chat_id,
         status: row.status,
         appliedAt: row.created_at,
         name: c.full_name ?? 'Unnamed',
@@ -140,6 +148,7 @@ export async function persistScores(jobId: number): Promise<number> {
         status: a.status === 'applied' ? 'ranked' : a.status,
       })
       .eq('id', a.applicationId)
+      .throwOnError()
   }
   return applicants.length
 }

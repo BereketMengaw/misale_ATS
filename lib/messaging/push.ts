@@ -26,6 +26,7 @@ export async function pushToOperator(
     .select('telegram_id')
     .eq('id', operatorId)
     .maybeSingle()
+    .throwOnError()
 
   if (!operator?.telegram_id) {
     return { ok: false, error: 'Your Telegram is not linked yet — use the link on this page first.' }

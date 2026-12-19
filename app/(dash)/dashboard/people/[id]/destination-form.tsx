@@ -1,8 +1,8 @@
 'use client'
 
-import { useActionState } from 'react'
 import { saveDestination } from './actions'
 import { COMMON_BANKS, PAYOUT_PROVIDERS } from '@/lib/candidates/payout-details'
+import { useKeptForm } from '@/components/ui/form'
 import { Button } from '@/components/ui/button'
 import { Field, TextInput } from '@/components/ui/field'
 import { inputClass } from '@/components/ui/styles'
@@ -25,19 +25,19 @@ export function DestinationForm({
   name: string | null
   bank: string | null
 }) {
-  const [state, action] = useActionState(saveDestination, {})
+  const { state, form } = useKeptForm(saveDestination, {} as { error?: string; ok?: string })
 
   return (
     <details className="mt-3 text-sm">
-      <summary className="cursor-pointer text-neutral-500 hover:text-neutral-900">
+      <summary className="min-h-11 py-2 font-semibold underline underline-offset-4">
         {account ? 'Correct these details' : 'Enter it yourself'}
       </summary>
 
-      <form action={action} className="mt-3 space-y-3">
+      <form {...form} className="mt-3 space-y-3">
         <input type="hidden" name="candidateId" value={candidateId} />
 
         <Field label="Paid into">
-          <select name="provider" defaultValue={provider ?? ''} className={inputClass}>
+          <select name="provider" defaultValue={provider ?? ''} className={`mt-1 ${inputClass}`}>
             <option value="">Pick one</option>
             {PAYOUT_PROVIDERS.map((p) => (
               <option key={p.value} value={p.value}>

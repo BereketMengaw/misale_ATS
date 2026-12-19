@@ -22,6 +22,7 @@ export const EMPTY_DETAILS: PaymentDetails = { accountName: '', cbeAccount: '', 
 export async function paymentDetails(): Promise<PaymentDetails> {
   const { data } = await supabaseAdmin()
     .from('settings').select('value').eq('key', 'payment_details').maybeSingle()
+    .throwOnError()
 
   const v = (data?.value ?? {}) as Record<string, unknown>
   return {
@@ -40,7 +41,7 @@ export async function savePaymentDetails(d: PaymentDetails): Promise<void> {
         value: { account_name: d.accountName, cbe_account: d.cbeAccount, telebirr: d.telebirr },
       },
       { onConflict: 'key' },
-    )
+    ).throwOnError()
 }
 
 /** Nothing may ask for money without saying where it goes. */

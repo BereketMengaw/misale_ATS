@@ -1,3 +1,4 @@
+import { requireOperator } from '@/lib/auth/operator'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { loadThread } from '@/lib/conversations/service'
@@ -17,6 +18,7 @@ export const dynamic = 'force-dynamic'
  * the only place the answer survives.
  */
 export default async function ThreadPage({ params }: { params: Promise<{ id: string }> }) {
+  await requireOperator()
   const { id } = await params
   const telegramId = Number(id)
   if (!Number.isFinite(telegramId) || telegramId === 0) notFound()
@@ -51,7 +53,7 @@ export default async function ThreadPage({ params }: { params: Promise<{ id: str
           record ? (
             <Link
               href={record.href}
-              className="text-sm text-neutral-500 underline underline-offset-2 hover:text-neutral-900"
+              className="inline-flex min-h-11 items-center text-sm text-neutral-500 underline underline-offset-2 hover:text-neutral-900"
             >
               {record.label}
             </Link>
@@ -62,7 +64,7 @@ export default async function ThreadPage({ params }: { params: Promise<{ id: str
       {error && <ErrorNote>{error}</ErrorNote>}
 
       {truncated && (
-        <p className="text-xs text-neutral-400">
+        <p className="text-xs text-neutral-500">
           Showing the most recent part of a long conversation — scroll up for the rest of it.
           Everything older than that is still in the log.
         </p>
@@ -120,7 +122,7 @@ const SIDE = {
   },
   operator: {
     row: 'items-end flex-row-reverse',
-    bubble: 'bg-neutral-900 text-white',
+    bubble: 'bg-ink text-paper',
     who: 'You',
   },
 } as const
@@ -132,12 +134,12 @@ function Line({ line }: { line: TranscriptLine }) {
     <li className={`flex gap-3 ${style.row}`}>
       <div className="max-w-[80%] min-w-0">
         <p
-          className={`flex items-baseline gap-2 text-[11px] text-neutral-400 ${
+          className={`flex items-baseline gap-2 text-xs text-neutral-500 ${
             line.side === 'them' ? '' : 'justify-end'
           }`}
         >
           <span>{style.who}</span>
-          {line.via === 'sms' && <span className="text-neutral-400">· by SMS</span>}
+          {line.via === 'sms' && <span className="text-neutral-500">· by SMS</span>}
           <time dateTime={line.at}>{when(line.at)}</time>
         </p>
 
@@ -152,7 +154,7 @@ function Line({ line }: { line: TranscriptLine }) {
         )}
 
         {line.text && (
-          <p className={`mt-1 whitespace-pre-wrap rounded-lg px-3 py-2 text-sm ${style.bubble}`}>
+          <p className={`mt-1 whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-sm ${style.bubble}`}>
             {line.text}
           </p>
         )}

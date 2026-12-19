@@ -6,11 +6,14 @@ import { clearFlow, getSession, saveSession } from './session'
 import { logMessage } from './log'
 import { countApply, getJob, isLive, listOpenJobs } from './jobs'
 import { parseApplyPayload } from '@/lib/jobs/apply-link'
-import { parseAdminPayload, parseParentPayload } from '@/lib/messaging/connect'
+import { isParentPayload, parseAdminPayload, parseFlyerPayload, parseParentPayload } from '@/lib/messaging/connect'
 import { connectParent } from '@/lib/messaging/notify'
 import { parentBotCopy } from '@/lib/messaging/parent-bot'
 import { beginEdit, beginRegistration, handleRegisterCallback, handleRegisterMessage } from './flows/register'
 import { handlePayoutCallback, handlePayoutMessage, PAYOUT_FLOW, showPayoutDetails } from './flows/payout'
+import {
+  connectFlyerWorker, handleFlyerCallback, handleFlyerMessage, leaveFlyerFlow,
+} from './flows/flyer'
 import { applyToJob, candidateProfile, findCandidate } from '@/lib/candidates/store'
 import { DAYS, EDUCATION, EXPERIENCE, labelFor, SLOTS } from '@/lib/candidates/options'
 import { missingFields } from '@/lib/candidates/completeness'
@@ -67,15 +70,20 @@ function register(bot: Bot) {
 
     // A parent connecting is a different person from a tutor applying, and the
     // two deep links share this one handler.
-    const parentId = parseParentPayload(payload)
-    if (parentId !== null) {
-      await handleParentConnect(ctx, parentId)
+    if (isParentPayload(payload)) {
+      await handleParentConnect(ctx, parseParentPayload(payload))
       return
     }
 
     const operatorId = parseAdminPayload(payload)
     if (operatorId) {
       await handleAdminConnect(ctx, operatorId)
+      return
+    }
+
+    const flyerToken = parseFlyerPayload(payload)
+    if (flyerToken) {
+      await connectFlyerWorker(ctx, flyerToken)
       return
     }
 
@@ -163,6 +171,7 @@ function register(bot: Bot) {
     // next thing typed is still read as an account number.
     const session = await getSession(ctx.from.id)
     if (session?.flow === PAYOUT_FLOW) await clearFlow(ctx.from.id, ctx.chat!.id)
+    await leaveFlyerFlow(ctx, session)
     await reply(ctx, copy.menu, mainMenu())
   })
 
@@ -235,6 +244,12 @@ function register(bot: Bot) {
     await ctx.answerCallbackQuery({ text: copy.reg.staleTap })
   })
 
+  // A flyer worker saying a school is done. Ownership is checked inside: the id
+  // in a button is whatever the update says it is.
+  bot.callbackQuery(/^fly:(\d+)$/, async (ctx) => {
+    await handleFlyerCallback(ctx, Number(ctx.match![1]))
+  })
+
   bot.callbackQuery('menu:faq', async (ctx) => {
     await ctx.answerCallbackQuery()
     await reply(ctx, copy.faq, backKeyboard(), 'HTML')
@@ -287,6 +302,9 @@ function register(bot: Bot) {
   // else typed is a question, and the bot answers it itself — no human is ever
   // asked to interpret it, which is the rule that matters.
   bot.on('message', async (ctx) => {
+    // Only for somebody who tapped Done on a school. Everyone else, including a
+    // worker who is also a tutor, falls straight through to what was here before.
+    if (await handleFlyerMessage(ctx)) return
     if (await handleRegisterMessage(ctx)) return
     // An account number is digits, not a question. Checked before the answerer
     // so it is never sent to a model or met with "I can't answer that".
@@ -297,6 +315,7 @@ function register(bot: Bot) {
     // language about the wrong side of the business.
     const { data: client } = await supabaseAdmin()
       .from('clients').select('id').eq('telegram_id', ctx.from.id).maybeSingle()
+      .throwOnError()
     if (client) {
       await reply(ctx, parentBotCopy.nothingToReply)
       return
@@ -395,49 +414,48 @@ function register(bot: Bot) {
 }
 
 /**
- * A job link, live or dead. A forwarded post or a screenshot from three weeks
- * ago must not dead-end: a filled link becomes a new applicant.
+ * The operator linking their own Telegram, so the dashboard can reach their
+ * phone. Only while nothing is linked: every message to a family passes through
+ * here, so opening an old link must not move them to another account.
  */
-/** The operator linking their own Telegram, so the dashboard can reach their phone. */
 async function handleAdminConnect(ctx: Context, operatorId: string) {
-  const { error } = await supabaseAdmin()
-    .from('operators')
-    .update({ telegram_id: ctx.from!.id })
-    .eq('id', operatorId)
+  const me = ctx.from!.id
+  const db = supabaseAdmin()
+  const { data: linked, error } = await db
+    .from('operators').update({ telegram_id: me }).eq('id', operatorId).is('telegram_id', null).select('id')
+
+  let done = !error && linked.length > 0
+  if (!done) {
+    const { data: operator } = await db
+      .from('operators').select('telegram_id').eq('id', operatorId).maybeSingle()
+    done = Number(operator?.telegram_id) === me
+  }
 
   await reply(
     ctx,
-    error
-      ? 'That link did not work. Open it again from the dashboard.'
-      : [
+    done
+      ? [
           'Your phone is linked.',
           '',
           'From the dashboard you can now push any message here in one click, and send it from this phone.',
-        ].join('\n'),
+        ].join('\n')
+      : 'That link did not work. If another phone is linked, unlink it in Settings first.',
   )
 }
 
 /**
  * The parent's one tap. After this the bot may message them, which is what
- * makes invoices and receipts automatic and free.
+ * makes invoices and receipts automatic and free. A null token is an old or
+ * damaged link.
  */
-async function handleParentConnect(ctx: Context, clientId: number) {
-  const db = supabaseAdmin()
-  const outcome = await connectParent(clientId, ctx.from!.id)
-
-  if (outcome === 'unknown') {
-    await reply(ctx, parentBotCopy.notFound)
-    return
-  }
-  if (outcome === 'already') {
-    await reply(ctx, parentBotCopy.alreadyConnected)
-    return
-  }
-
-  const { data: client } = await db
-    .from('clients').select('full_name').eq('id', clientId).maybeSingle()
-
-  await reply(ctx, parentBotCopy.connected(client?.full_name ?? ''))
+async function handleParentConnect(ctx: Context, token: string | null) {
+  const result = token ? await connectParent(token, ctx.from!.id) : ({ outcome: 'refused' } as const)
+  await reply(
+    ctx,
+    result.outcome === 'connected' ? parentBotCopy.connected(result.name)
+      : result.outcome === 'already' ? parentBotCopy.alreadyConnected
+      : parentBotCopy.notFound,
+  )
 }
 
 /** An existing candidate applying to another job: no wizard, one tap. */
@@ -460,6 +478,10 @@ async function applyAsExisting(
   )
 }
 
+/**
+ * A job link, live or dead. A forwarded post or a screenshot from three weeks
+ * ago must not dead-end: a filled link becomes a new applicant.
+ */
 async function showJob(ctx: Context, jobId: number) {
   const job = await getJob(jobId)
 

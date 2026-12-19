@@ -96,6 +96,7 @@ export async function showPayoutDetails(ctx: Context, candidateId: number): Prom
     .order('due_on')
     .limit(1)
     .maybeSingle()
+    .throwOnError()
 
   if (owing) {
     const { notifyPrepayment } = await import('@/lib/prepayments/service')
@@ -107,6 +108,7 @@ export async function showPayoutDetails(ctx: Context, candidateId: number): Prom
     .select('payout_provider, payout_account, payout_name, payout_bank')
     .eq('id', candidateId)
     .maybeSingle()
+    .throwOnError()
 
   if (!c?.payout_account) {
     await beginPayoutDetails(ctx)
@@ -228,6 +230,7 @@ export async function handlePayoutMessage(ctx: Context): Promise<boolean> {
         payout_set_at: new Date().toISOString(),
       })
       .eq('telegram_id', ctx.from!.id)
+      .throwOnError()
 
     await clearFlow(ctx.from!.id, ctx.chat!.id)
     await ctx.reply(

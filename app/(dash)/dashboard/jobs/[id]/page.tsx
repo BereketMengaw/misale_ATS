@@ -1,11 +1,15 @@
+import { requireOperator } from '@/lib/auth/operator'
 import { notFound } from 'next/navigation'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { applicantsFor } from '@/lib/scoring/board'
 import { previewPool } from '@/lib/talent/service'
 import { formatEtb, prepaymentCents, split } from '@/lib/money/commission'
 import { jobLabel, rateSuffix } from '@/lib/ui/labels'
-import { regenerateJob, saveBody, setApproval } from '../actions'
-import { Badge, LinkButton, PageHeader, PageShell } from '@/components/ui'
+import { addisToday } from '@/lib/plan/week'
+import { CLOSE_REASONS } from '@/lib/placements/options'
+import { ApproveAndPost, CloseJobForm } from '@/components/jobs/closing'
+import { extendJob, regenerateJob, saveBody, setApproval } from '../actions'
+import { ActionForm, Badge, Card, LinkButton, PageHeader, PageShell } from '@/components/ui'
 import { Button } from '@/components/ui/button'
 import { inputClass } from '@/components/ui/styles'
 import { Phase, Stepper, type PhaseState } from './phase'
@@ -27,6 +31,7 @@ export const dynamic = 'force-dynamic'
  * on is open.
  */
 export default async function JobPage({ params }: { params: Promise<{ id: string }> }) {
+  await requireOperator()
   const { id } = await params
   const jobId = Number(id)
   if (!Number.isInteger(jobId)) notFound()
@@ -38,28 +43,35 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
     .select('*, clients(id, full_name, phone, telegram_id)')
     .eq('id', jobId)
     .maybeSingle()
+    .throwOnError()
 
   if (!job) notFound()
 
+  // All of it or none: without the posts already made, this page would offer to post again.
   const [{ data: publications }, { data: channels }, applicants, { data: matches }, { data: placement }] =
     await Promise.all([
       db
         .from('post_publications')
         .select('id, channel_id, method, posted_at, apply_count, error, channels(title)')
-        .eq('job_post_id', jobId),
-      db.from('channels').select('id, title, kind').eq('active', true).order('id'),
+        .eq('job_post_id', jobId).throwOnError(),
+      db.from('channels').select('id, title, kind').eq('active', true).order('id').throwOnError(),
       applicantsFor(jobId),
       db
         .from('talent_matches')
         .select('candidate_id, score, sent_at, applied_at, error, candidates(full_name)')
         .eq('job_post_id', jobId)
-        .order('score', { ascending: false }),
+        .order('score', { ascending: false }).throwOnError(),
       db
         .from('placements')
-        .select('id, status, schedule, starts_on, ends_on, rate_amount, commission_percent, contacts_released_at, candidates(id, full_name, phone), clients(full_name, phone)')
+        .select('id, status, schedule, starts_on, ends_on, rate_amount, commission_percent, client_id, ended_reason, contacts_released_at, candidates(id, full_name, phone), clients(full_name, phone)')
         .eq('job_post_id', jobId)
-        .maybeSingle(),
+        .maybeSingle()
+        .throwOnError(),
     ])
+
+  const { data: replacement } = placement
+    ? await db.from('job_posts').select('id').eq('replaces_placement_id', placement.id).maybeSingle().throwOnError()
+    : { data: null }
 
   const client = (job.clients as unknown as { id: number; full_name: string; phone: string | null; telegram_id: number | null } | null) ?? null
   const pubs = publications ?? []
@@ -68,8 +80,12 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
 
   const approved = Boolean(job.approved_at)
   const published = pubs.length > 0
+  const failedPosts = pubs.filter((p) => p.error).length
+  const byHand = pubs.filter((p) => !p.error && !p.posted_at).length
   const filled = job.status === 'closed_filled'
+  const closed = job.status === 'closed_cancelled' || job.status === 'expired'
   const open = job.status === 'open'
+  const outOfDays = open && job.expires_at !== null && new Date(job.expires_at) < new Date()
   const accepted = applicants.find((a) => a.status === 'commission_agreed')
   const asked = applicants.filter((a) =>
     ['shortlisted', 'presented', 'commission_agreed', 'hired'].includes(a.status),
@@ -77,9 +93,10 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   const taps = pubs.reduce((n, p) => n + (p.apply_count ?? 0), 0)
 
   // Exactly one phase is "current": the next thing that needs him.
-  const current: string = !approved
+  const current: string = closed ? '' : filled ? (client ? 'placement' : 'parent') : !approved
     ? 'post'
-    : !published
+    // Still his to finish while a channel waits for him, until somebody applies.
+    : !published || (open && applicants.length === 0 && failedPosts + byHand > 0)
       ? 'publishing'
       : open && !accepted && applicants.length === 0
         ? 'pool'
@@ -95,7 +112,9 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
   const state = (key: string, done: boolean): PhaseState =>
     current === key ? 'current' : done ? 'done' : 'todo'
 
-  const status = jobLabel(job.status, job.approved_at)
+  const status = placement?.status === 'ended'
+    ? { tone: 'faded' as const, label: 'Ended' }
+    : jobLabel(job.status, job.approved_at)
 
   return (
     <PageShell width="narrow">
@@ -106,13 +125,29 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
         aside={<Badge tone={status.tone}>{status.label}</Badge>}
       />
 
+      {closed && (
+        <p className="rounded-xl border border-neutral-300 bg-neutral-100 p-4 text-sm">
+          <span className="font-semibold">This job is closed.</span>{' '}
+          {CLOSE_REASONS.find((r) => r.value === job.close_reason)?.label ?? 'Nobody was hired'}.
+        </p>
+      )}
+
+      {outOfDays && (
+        <Card tone="attention" className="flex flex-wrap items-center justify-between gap-3 p-4">
+          <p className="text-sm font-semibold text-amber-900">This post ran out of days, so tutors cannot apply.</p>
+          <ActionForm action={extendJob} fields={{ id: job.id }}>
+            <Button variant="primary" pendingLabel="Saving…">Keep it open</Button>
+          </ActionForm>
+        </Card>
+      )}
+
       <Money
         gross={Number(job.rate_amount)}
         percent={Number(job.commission_percent)}
         period={rateSuffix(job.rate_period)}
       />
 
-      <Stepper
+      {!closed && <Stepper
         steps={[
           { label: 'Written', state: 'done' },
           { label: 'Approved', state: state('post', approved) },
@@ -121,7 +156,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           { label: 'Hired', state: filled ? 'done' : accepted ? 'current' : 'todo' },
           { label: 'Introduced', state: state('parent', filled && Boolean(client)) },
         ]}
-      />
+      />}
 
       <div className="space-y-3">
         <Phase
@@ -135,14 +170,16 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
               {job.body}
             </div>
 
+            {!approved && !closed && (channels ?? []).length > 0 && <ApproveAndPost jobId={job.id} channels={channels!} />}
+
             <div className="flex flex-wrap items-center gap-2">
-              <form action={setApproval}>
+              {!closed && <form action={setApproval}>
                 <input type="hidden" name="id" value={job.id} />
                 <input type="hidden" name="approve" value={approved ? '0' : '1'} />
-                <Button variant={approved ? 'secondary' : 'primary'} pendingLabel="Saving…">
-                  {approved ? 'Withdraw approval' : 'Approve'}
+                <Button variant={approved || (channels ?? []).length > 0 ? 'secondary' : 'next'} pendingLabel="Saving…">
+                  {approved ? 'Withdraw approval' : (channels ?? []).length > 0 ? 'Only approve' : 'Approve'}
                 </Button>
-              </form>
+              </form>}
               <form action={regenerateJob}>
                 <input type="hidden" name="id" value={job.id} />
                 <Button
@@ -159,19 +196,19 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
               <LinkButton href={`/dashboard/jobs/${job.id}/edit`} variant="secondary" size="sm">
                 Edit the job&rsquo;s details
               </LinkButton>
-              <span className="text-xs text-neutral-400">
+              <span className="text-xs text-neutral-600">
                 Subject, area, pay, commission and who it asks for.
               </span>
             </div>
 
             <details className="border-t border-neutral-100 pt-4">
-              <summary className="cursor-pointer text-sm text-neutral-500 underline underline-offset-2">
+              <summary className="cursor-pointer text-sm text-neutral-600 underline underline-offset-2">
                 Edit the text by hand
               </summary>
               <form action={saveBody} className="mt-3 space-y-3">
                 <input type="hidden" name="id" value={job.id} />
                 <textarea name="body" rows={14} defaultValue={job.body} className={inputClass} aria-label="Post text" />
-                <p className="text-xs text-neutral-400">Saving clears the approval, so you re-read it once.</p>
+                <p className="text-xs text-neutral-600">Saving clears the approval, so you re-read it once.</p>
                 <Button variant="primary" pendingLabel="Saving…">
                   Save text
                 </Button>
@@ -186,7 +223,12 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
           state={state('publishing', published)}
           summary={
             published
-              ? `${pubs.length} channel${pubs.length === 1 ? '' : 's'} · ${taps} apply tap${taps === 1 ? '' : 's'}`
+              ? [
+                  `${pubs.length} channel${pubs.length === 1 ? '' : 's'}`,
+                  failedPosts > 0 ? `${failedPosts} failed` : '',
+                  byHand > 0 ? `${byHand} to post by hand` : '',
+                  `${taps} apply tap${taps === 1 ? '' : 's'}`,
+                ].filter(Boolean).join(' · ')
               : approved
                 ? 'Ready to publish'
                 : 'Approve it first'
@@ -255,6 +297,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
               hired_application_id: job.hired_application_id,
             }}
             client={client}
+            unbilled={Boolean(client && placement && !placement.client_id && placement.status !== 'ended')}
             contactsReleased={Boolean(placement?.contacts_released_at)}
           />
         </Phase>
@@ -266,10 +309,21 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
             state={state('placement', Boolean(placement.schedule))}
             summary={placement.schedule ? 'Schedule agreed' : 'No schedule noted yet'}
           >
-            <PlacementPanel placement={placement} />
+            <PlacementPanel placement={placement} today={addisToday()} replacementJobId={replacement?.id ?? null} />
           </Phase>
         )}
       </div>
+
+      {(open || job.status === 'draft' || closed) && (
+        <details open={closed && pubs.some((p) => p.error)} className="rounded-xl border border-neutral-200 bg-white">
+          <summary className="flex min-h-[3.25rem] items-center px-4 text-sm font-semibold">
+            {closed ? 'Update the channel posts again' : 'Close this job without hiring'}
+          </summary>
+          <div className="border-t border-neutral-200 p-4">
+            <CloseJobForm jobId={job.id} posts={pubs.filter((p) => p.posted_at).length} asked={asked} retry={closed} />
+          </div>
+        </details>
+      )}
     </PageShell>
   )
 }
@@ -279,24 +333,24 @@ function Money({ gross, percent, period }: { gross: number; percent: number; per
   const s = split(gross, percent)
   const upfront = prepaymentCents(s.grossCents, percent)
   return (
-    <dl className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
-      <div className="flex gap-2">
-        <dt className="text-neutral-500">Parent pays</dt>
-        <dd className="font-medium tabular-nums">{formatEtb(s.grossCents)} ETB{period}</dd>
+    <dl className="grid gap-x-6 gap-y-1 rounded-xl border border-neutral-200 bg-white p-4 text-sm sm:grid-cols-2">
+      <div className="flex justify-between gap-3">
+        <dt className="text-neutral-600">Parent pays</dt>
+        <dd className="font-semibold tabular-nums">{formatEtb(s.grossCents)} ETB{period}</dd>
       </div>
-      <div className="flex gap-2">
-        <dt className="text-neutral-500">Tutor gets</dt>
-        <dd className="font-medium tabular-nums">{formatEtb(s.netCents)} ETB{period}</dd>
+      <div className="flex justify-between gap-3">
+        <dt className="text-neutral-600">Tutor gets</dt>
+        <dd className="font-semibold tabular-nums">{formatEtb(s.netCents)} ETB{period}</dd>
       </div>
-      <div className="flex gap-2">
-        <dt className="text-neutral-500">You keep ({percent}%)</dt>
-        <dd className="font-medium tabular-nums text-green-800">{formatEtb(s.commissionCents)} ETB{period}</dd>
+      <div className="flex justify-between gap-3">
+        <dt className="text-neutral-600">You keep ({percent}%)</dt>
+        <dd className="font-semibold tabular-nums text-green-800">{formatEtb(s.commissionCents)} ETB{period}</dd>
       </div>
       {upfront > 0 && (
-        <div className="flex gap-2">
-          <dt className="text-neutral-500">Tutor pre-pays</dt>
+        <div className="flex justify-between gap-3">
+          <dt className="text-neutral-600">Tutor pre-pays</dt>
           <dd
-            className="font-medium tabular-nums text-green-800"
+            className="font-semibold tabular-nums text-green-800"
             title="A one-off charge before the first lesson, on top of the fee deducted every period"
           >
             {formatEtb(upfront)} ETB once

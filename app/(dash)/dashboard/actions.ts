@@ -1,7 +1,8 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { supabaseServer } from '@/lib/supabase/server'
+import { currentOperator } from '@/lib/auth/operator'
+import { supabaseAdmin } from '@/lib/supabase/admin'
 import { pushToOperator } from '@/lib/messaging/push'
 import { markOutboxSent } from '@/lib/invoices/service'
 
@@ -12,21 +13,21 @@ import { markOutboxSent } from '@/lib/invoices/service'
 
 /** Send a pending message to the operator's own Telegram, to send from there. */
 export async function pushToMyPhone(formData: FormData): Promise<void> {
+  const operator = await currentOperator()
+  if (!operator) return
+
   const body = String(formData.get('body') ?? '')
   const phone = String(formData.get('phone') ?? '') || null
   const recipient = String(formData.get('recipient') ?? 'them')
   if (!body) return
 
-  const supabase = await supabaseServer()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return
-
-  await pushToOperator(user.id, body, phone, recipient)
+  await pushToOperator(operator, body, phone, recipient)
   revalidatePath('/dashboard')
 }
 
 /** He sent it from his own number. Take it off the queue. */
 export async function markSent(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const outboxId = Number(formData.get('outboxId'))
   if (outboxId) await markOutboxSent(outboxId)
   revalidatePath('/dashboard')
@@ -38,17 +39,17 @@ export async function markSent(formData: FormData): Promise<void> {
  * Takes the notice off Today; the row stays, so the history is intact.
  */
 export async function markQuitNoticeHandled(formData: FormData): Promise<void> {
+  const operator = await currentOperator()
+  if (!operator) return
+
   const id = Number(formData.get('noticeId'))
   if (!Number.isFinite(id)) return
 
-  const supabase = await supabaseServer()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return
-
-  await supabase
+  await supabaseAdmin()
     .from('quit_notices')
-    .update({ handled_at: new Date().toISOString(), handled_by: user.id })
+    .update({ handled_at: new Date().toISOString(), handled_by: operator })
     .eq('id', id)
+    .throwOnError()
 
   revalidatePath('/dashboard')
 }

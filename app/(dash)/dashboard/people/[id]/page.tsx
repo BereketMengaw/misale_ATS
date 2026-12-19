@@ -1,3 +1,4 @@
+import { requireOperator } from '@/lib/auth/operator'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { supabaseAdmin } from '@/lib/supabase/admin'
@@ -5,7 +6,7 @@ import { DAYS, EDUCATION, EXPERIENCE, GENDERS, labelFor, SLOTS } from '@/lib/can
 import { missingFields } from '@/lib/candidates/completeness'
 import type { Availability } from '@/lib/candidates/availability'
 import { applicationLabel, prepaymentLabel } from '@/lib/ui/labels'
-import { Badge, Card, CardHead, Meter, PageHeader, PageShell } from '@/components/ui'
+import { Badge, Card, CardHead, LoadError, Meter, PageHeader, PageShell } from '@/components/ui'
 import { destinationLabel, isPayable, type PayoutProvider } from '@/lib/candidates/payout-details'
 import { prepaymentStage } from '@/lib/money/prepayment'
 import { formatEtb } from '@/lib/money/commission'
@@ -29,13 +30,14 @@ const DAY_LABEL = Object.fromEntries(DAYS.map((d) => [d.value, d.label]))
 const SLOT_LABEL = Object.fromEntries(SLOTS.map((s) => [s.value, s.label]))
 
 export default async function TutorPage({ params }: { params: Promise<{ id: string }> }) {
+  await requireOperator()
   const { id } = await params
   const db = supabaseAdmin()
 
-  const { data: c } = await db.from('candidates').select('*').eq('id', Number(id)).maybeSingle()
+  const { data: c } = await db.from('candidates').select('*').eq('id', Number(id)).maybeSingle().throwOnError()
   if (!c) notFound()
 
-  const { data: applications } = await db
+  const { data: applications, error: applicationsError } = await db
     .from('applications')
     .select('id, status, created_at, job_posts!applications_job_post_id_fkey(id, subject, grade, area)')
     .eq('candidate_id', c.id)
@@ -50,7 +52,7 @@ export default async function TutorPage({ params }: { params: Promise<{ id: stri
 
   // Degrees and transcripts, in the same private bucket under a different
   // prefix. Signed one by one: a link that outlives the page is a leak.
-  const { data: documentRows } = await db
+  const { data: documentRows, error: documentsError } = await db
     .from('candidate_documents')
     .select('id, path, file_name, mime, verification')
     .eq('candidate_id', c.id)
@@ -69,7 +71,7 @@ export default async function TutorPage({ params }: { params: Promise<{ id: stri
   }
 
   // Their side of the money: where they are paid, and what they owe up front.
-  const [{ data: prepayments }, { data: payouts }] = await Promise.all([
+  const [{ data: prepayments, error: prepaymentsError }, { data: payouts, error: payoutsError }] = await Promise.all([
     db
       .from('prepayments')
       .select('id, amount_cents, reference, status, due_on, notified_at, paid_at')
@@ -109,7 +111,7 @@ export default async function TutorPage({ params }: { params: Promise<{ id: stri
   return (
     <PageShell width="narrow">
       <PageHeader
-        back={{ href: '/dashboard/people', label: 'People' }}
+        back={{ href: '/dashboard/people', label: 'Tutors' }}
         title={c.full_name ?? 'Unnamed'}
         subtitle={[c.phone ?? 'No phone', c.area ?? 'Area unknown'].join(' · ')}
         aside={<Meter value={c.completeness} label={`${c.completeness}% of a complete profile`} />}
@@ -119,7 +121,7 @@ export default async function TutorPage({ params }: { params: Promise<{ id: stri
           c.telegram_id ? (
             <Link
               href={`/dashboard/inbox/${c.telegram_id}`}
-              className="text-sm text-neutral-500 underline underline-offset-2 hover:text-neutral-900"
+              className="text-sm inline-flex min-h-11 items-center font-semibold underline underline-offset-4"
             >
               Read the conversation
             </Link>
@@ -128,7 +130,7 @@ export default async function TutorPage({ params }: { params: Promise<{ id: stri
       />
 
       {gaps.length > 0 && (
-        <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+        <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
           Still missing: {gaps.join(', ')}.
         </p>
       )}
@@ -190,7 +192,7 @@ export default async function TutorPage({ params }: { params: Promise<{ id: stri
         )}
       </Card>
 
-      <DocumentsCard candidateId={c.id} documents={documents} />
+      {documentsError ? <LoadError what="their documents" /> : <DocumentsCard candidateId={c.id} documents={documents} />}
 
       {/* Where the money goes, and what they owe. The account is shown in full
           rather than masked: this is the page the operator copies it from to
@@ -213,6 +215,7 @@ export default async function TutorPage({ params }: { params: Promise<{ id: stri
           </p>
         )}
 
+        {payoutsError && <LoadError what="what you owe them" />}
         {owedToThem > 0 && (
           <Row label="Owed to them now" value={`${formatEtb(owedToThem)} ETB`} />
         )}
@@ -226,8 +229,8 @@ export default async function TutorPage({ params }: { params: Promise<{ id: stri
         />
 
         <div className="mt-4 border-t border-neutral-100 pt-3">
-          <p className="mb-1 text-xs font-medium text-neutral-500">Pre-payment</p>
-          {(prepayments?.length ?? 0) === 0 ? (
+          <p className="mb-1 text-xs font-semibold text-neutral-500">Pre-payment</p>
+          {prepaymentsError ? <LoadError what="their pre-payments" /> : (prepayments?.length ?? 0) === 0 ? (
             <p className="text-sm text-neutral-500">
               None owed. One is raised at each hire, for the placement that was agreed.
             </p>
@@ -248,8 +251,8 @@ export default async function TutorPage({ params }: { params: Promise<{ id: stri
                   <li key={r.id} className="flex flex-wrap items-center justify-between gap-3">
                     <span>
                       {formatEtb(Number(r.amount_cents))} ETB
-                      <span className="ml-2 font-mono text-xs text-neutral-400">{r.reference}</span>
-                      <span className="ml-2 text-xs text-neutral-400">due {r.due_on}</span>
+                      <span className="ml-2 font-mono text-xs text-neutral-500">{r.reference}</span>
+                      <span className="ml-2 text-xs text-neutral-500">due {r.due_on}</span>
                     </span>
                     <Badge tone={label.tone}>{label.label}</Badge>
                   </li>
@@ -262,7 +265,7 @@ export default async function TutorPage({ params }: { params: Promise<{ id: stri
 
       <Card className="p-4">
         <CardHead title="Applications" className="mb-2" />
-        {(applications?.length ?? 0) === 0 ? (
+        {applicationsError ? <LoadError what="their applications" /> : (applications?.length ?? 0) === 0 ? (
           <p className="text-sm text-neutral-500">None.</p>
         ) : (
           <ul className="space-y-2 text-sm">
@@ -271,7 +274,7 @@ export default async function TutorPage({ params }: { params: Promise<{ id: stri
               const stage = applicationLabel(a.status)
               return (
                 <li key={a.id} className="flex flex-wrap items-center justify-between gap-3">
-                  <Link href={job ? `/dashboard/jobs/${job.id}` : '#'} className="underline underline-offset-2">
+                  <Link href={job ? `/dashboard/jobs/${job.id}` : '#'} className="inline-flex min-h-11 items-center underline underline-offset-2 lg:min-h-0">
                     {job ? `${job.subject} · ${job.grade} · ${job.area}` : 'Job removed'}
                   </Link>
                   <Badge tone={stage.tone}>{stage.label}</Badge>
@@ -289,7 +292,7 @@ function Row({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex justify-between gap-4 py-0.5 text-sm">
       <span className="text-neutral-500">{label}</span>
-      <span className="text-right">{value}</span>
+      <span className="min-w-0 break-words text-right">{value}</span>
     </div>
   )
 }

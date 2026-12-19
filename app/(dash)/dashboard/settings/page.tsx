@@ -1,16 +1,17 @@
+import { requireOperator } from '@/lib/auth/operator'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { supabaseServer } from '@/lib/supabase/server'
 import { botHealth } from '@/lib/bot/health'
 import { getBot } from '@/lib/bot/bot'
 import { adminConnectLink } from '@/lib/messaging/connect'
 import { discoveredChats } from '@/lib/telegram/discovered'
-import { Badge, Card, CardHead, EmptyState, ErrorNote, PageHeader, PageShell, Row, Rows } from '@/components/ui'
+import { ActionForm, Badge, Card, CardHead, EmptyState, LoadError, PageHeader, PageShell, Row, Rows } from '@/components/ui'
 import { Button } from '@/components/ui/button'
 import { buttonClass } from '@/components/ui/styles'
 import { CopyBox } from '@/components/ui/copy-box'
 import { ChannelForm } from './channel-form'
 import { PayInForm } from './pay-in-form'
-import { addDiscoveredChannel, recheckChannel, setChannelActive, setContactRelease } from './actions'
+import { addDiscoveredChannel, recheckChannel, setChannelActive, setContactRelease, unlinkMyTelegram } from './actions'
 import { hasSomewhereToPay, paymentDetails } from '@/lib/settings/payment-details'
 
 export const dynamic = 'force-dynamic'
@@ -21,9 +22,10 @@ export const dynamic = 'force-dynamic'
  * message log.
  */
 export default async function SettingsPage() {
+  await requireOperator()
   const db = supabaseAdmin()
 
-  const [{ data: channels, error }, discovered, health, myPhone, messages, { data: release }, payIn] = await Promise.all([
+  const [{ data: channels, error }, discovered, health, myPhone, messages, { data: release, error: releaseError }, payIn] = await Promise.all([
     db.from('channels').select('*').order('created_at', { ascending: true }),
     discoveredChats(),
     botHealth(),
@@ -44,7 +46,7 @@ export default async function SettingsPage() {
 
   return (
     <PageShell width="narrow">
-      <PageHeader title="Settings" subtitle="Where jobs get posted, and whether the bot is alive." />
+      <PageHeader title="Settings" subtitle="Your accounts, your channels, and whether the bot is working." />
 
       {/* Nothing in the app can ask for money until this is filled in. */}
       <Card className="p-4">
@@ -61,13 +63,22 @@ export default async function SettingsPage() {
         <PayInForm details={payIn} />
       </Card>
 
-      {myPhone && (
+      {myPhone === 'failed' && <LoadError what="whether your phone is linked" />}
+
+      {myPhone && myPhone !== 'failed' && (
         <Card className="p-4">
           <CardHead title="Your phone" />
           {myPhone.linked ? (
-            <p className="mt-1 text-sm text-green-700">
-              Linked. Any message can be pushed to your Telegram in one click.
-            </p>
+            <>
+              <p className="mt-1 text-sm text-green-700">
+                Linked. Any message can be pushed to your Telegram in one click.
+              </p>
+              <ActionForm action={unlinkMyTelegram} fields={{}} className="mt-3">
+                <Button variant="secondary" size="sm" pendingLabel="Unlinking…" confirm="Unlink your Telegram? Messages can no longer be pushed to your phone until you open the link again.">
+                  Unlink, to change phones
+                </Button>
+              </ActionForm>
+            </>
           ) : (
             <>
               <p className="mt-1 text-xs text-neutral-500">
@@ -101,7 +112,7 @@ export default async function SettingsPage() {
                 className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-neutral-200 p-3"
               >
                 <div>
-                  <p className="text-sm font-medium">{d.title}</p>
+                  <p className="text-sm font-semibold">{d.title}</p>
                   <p className="text-xs text-neutral-500">
                     {d.type} · bot is {d.status}
                     {d.username && ` · @${d.username}`}
@@ -123,7 +134,7 @@ export default async function SettingsPage() {
       <div className="space-y-2">
         <CardHead title="Channels" aside="The bot posts where it is an admin; elsewhere you get a copy pack" />
 
-        {error && <ErrorNote>{error.message}</ErrorNote>}
+        {error && <LoadError what="your channels" />}
 
         {(channels?.length ?? 0) === 0 && !error ? (
           <EmptyState>No channels yet. Start with a private test channel.</EmptyState>
@@ -133,7 +144,7 @@ export default async function SettingsPage() {
               {channels?.map((c) => (
                 <Row key={c.id}>
                   <div className="min-w-0 grow">
-                    <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                    <p className="flex flex-wrap items-center gap-2 text-sm font-semibold">
                       {c.title}
                       {!c.active && <Badge tone="faded">Paused</Badge>}
                     </p>
@@ -168,8 +179,8 @@ export default async function SettingsPage() {
           </Card>
         )}
 
-        <details className="rounded-md border border-neutral-200 bg-white p-4">
-          <summary className="cursor-pointer text-sm font-medium">
+        <details className="rounded-xl border border-neutral-200 bg-white p-4">
+          <summary className="cursor-pointer text-sm font-semibold">
             Add one by hand (a channel you do not own)
           </summary>
           <div className="mt-3">
@@ -189,14 +200,14 @@ export default async function SettingsPage() {
               <input type="hidden" name="rule" value={option.value} />
               <button
                 className={`flex w-full flex-col gap-0.5 rounded-md border p-3 text-left transition-colors ${
-                  rule === option.value
-                    ? 'border-neutral-900 bg-neutral-50'
+                  !releaseError && rule === option.value
+                    ? 'border-2 border-ink bg-neutral-50'
                     : 'border-neutral-200 bg-white hover:bg-neutral-50'
                 }`}
               >
-                <span className="flex items-center gap-2 text-sm font-medium">
+                <span className="flex items-center gap-2 text-sm font-semibold">
                   {option.label}
-                  {rule === option.value && <Badge tone="green">In use</Badge>}
+                  {!releaseError && rule === option.value && <Badge tone="green">In use</Badge>}
                 </span>
                 <span className="text-xs text-neutral-500">{option.detail}</span>
               </button>
@@ -215,13 +226,13 @@ export default async function SettingsPage() {
             {health.lastError && <HealthRow label="Last error" value={health.lastError} />}
           </dl>
         ) : (
-          <p className="mt-2 text-sm text-red-600">{health.error}</p>
+          <p className="mt-2 break-words text-sm text-red-700">{health.error}</p>
         )}
       </Card>
 
       <Card className="p-4">
         <CardHead title="Recent bot traffic" aside="The last ten updates" />
-        {(messages.data?.length ?? 0) === 0 ? (
+        {messages.error ? <LoadError what="the bot traffic" /> : (messages.data?.length ?? 0) === 0 ? (
           <p className="mt-2 text-sm text-neutral-500">
             Nothing yet. Send <code>/start</code> to the bot and refresh.
           </p>
@@ -232,7 +243,7 @@ export default async function SettingsPage() {
                 <span className="text-neutral-500">
                   {m.direction === 'in' ? '←' : '→'} {m.kind ?? 'update'}
                 </span>
-                <span className="text-neutral-400">{new Date(m.created_at).toLocaleString()}</span>
+                <span className="text-neutral-500">{new Date(m.created_at).toLocaleString()}</span>
               </li>
             ))}
           </ul>
@@ -264,9 +275,9 @@ const CONTACT_RULES = [
 
 function HealthRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex justify-between gap-4">
+    <div className="flex flex-col sm:flex-row sm:justify-between sm:gap-4">
       <dt className="text-neutral-500">{label}</dt>
-      <dd className="truncate font-mono text-xs">{value}</dd>
+      <dd className="min-w-0 break-all font-mono text-xs">{value}</dd>
     </div>
   )
 }
@@ -275,16 +286,18 @@ function HealthRow({ label, value }: { label: string; value: string }) {
  * The operator's own Telegram link. The dashboard runs on a laptop but SMS
  * leaves from a phone, so this is what lets a message be pushed across.
  */
-async function myPhoneLink(): Promise<{ linked: true; link: null } | { linked: false; link: string } | null> {
+async function myPhoneLink(): Promise<{ linked: true; link: null } | { linked: false; link: string } | 'failed' | null> {
   const supabase = await supabaseServer()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return null
 
-  const { data: operator } = await supabaseAdmin()
+  const { data: operator, error } = await supabaseAdmin()
     .from('operators')
     .select('telegram_id')
     .eq('id', user.id)
     .maybeSingle()
+  // Saying "not linked" here would offer him a link he does not need.
+  if (error) return 'failed'
   if (operator?.telegram_id) return { linked: true, link: null }
 
   try {

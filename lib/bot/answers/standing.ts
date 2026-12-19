@@ -31,6 +31,7 @@ export async function standingOf(telegramId: number): Promise<Standing | null> {
       .select('id, full_name, area, subjects, grades, cv_path')
       .eq('telegram_id', telegramId)
       .maybeSingle()
+      .throwOnError()
 
     if (!candidate) return { text: 'They have not registered yet.', key: 'new' }
 
@@ -45,6 +46,7 @@ export async function standingOf(telegramId: number): Promise<Standing | null> {
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle()
+      .throwOnError()
 
     if (placement) {
       const job = placement.job_posts as unknown as { subject?: string; grade?: string } | null
@@ -56,10 +58,11 @@ export async function standingOf(telegramId: number): Promise<Standing | null> {
 
     const { data: applications } = await db
       .from('applications')
-      .select('status, created_at, job_posts(subject, grade, area)')
+      .select('status, created_at, job_posts!applications_job_post_id_fkey(subject, grade, area)')
       .eq('candidate_id', candidate.id)
       .order('created_at', { ascending: false })
       .limit(3)
+      .throwOnError()
 
     if (!applications?.length) {
       facts.push('They have not applied to any job yet.')
@@ -80,10 +83,9 @@ export async function standingOf(telegramId: number): Promise<Standing | null> {
     const said: Record<string, string> = {
       applied: 'They are waiting to hear and have not been shortlisted.',
       shortlisted: 'They have been shortlisted and were sent the terms.',
-      accepted: 'They accepted the terms; the family is choosing now.',
-      declined: 'They declined the terms for that job.',
+      commission_agreed: 'They accepted the terms; the family is choosing now.',
       hired: 'They were hired for that job.',
-      rejected: 'They were not chosen for that job.',
+      rejected: 'They declined the terms or were not chosen for that job.',
     }
     if (latest.status && said[latest.status]) facts.push(said[latest.status])
 

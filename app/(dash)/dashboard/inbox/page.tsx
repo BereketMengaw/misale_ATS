@@ -1,8 +1,10 @@
+import { requireOperator } from '@/lib/auth/operator'
 import Link from 'next/link'
 import { listThreads, PAGE } from '@/lib/conversations/service'
 import { ago } from '@/lib/conversations/transcript'
-import { Badge, Card, EmptyState, ErrorNote, LinkRow, PageHeader, PageShell, Rows } from '@/components/ui'
+import { Badge, Card, EmptyState, ErrorNote, LinkRow, PageHeader, PageShell, Rows, Tabs } from '@/components/ui'
 import { Button } from '@/components/ui/button'
+import { buttonClass, inputClass } from '@/components/ui/styles'
 
 export const dynamic = 'force-dynamic'
 
@@ -21,6 +23,7 @@ export default async function InboxPage({
 }: {
   searchParams: Promise<{ q?: string; who?: string; spoke?: string; page?: string }>
 }) {
+  await requireOperator()
   const { q = '', who = 'all', spoke = '', page = '0' } = await searchParams
   const pageNumber = Math.max(0, Number(page) || 0)
   const theySpokeLast = spoke === 'them'
@@ -53,41 +56,40 @@ export default async function InboxPage({
         subtitle="Everything the bot and a person have said to each other. Nobody here is waiting on you — the bot answered them at the time. Open one to read it, or to say something yourself."
       />
 
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="flex items-center gap-1">
-          <Tab href={query({ who: 'all', page: 0 })} active={who === 'all'}>
-            Everyone
-          </Tab>
-          <Tab href={query({ who: 'tutor', page: 0 })} active={who === 'tutor'}>
-            Tutors
-          </Tab>
-          <Tab href={query({ who: 'parent', page: 0 })} active={who === 'parent'}>
-            Parents
-          </Tab>
+      <div className="space-y-3">
+        <div>
+          <Tabs
+            label="Who"
+            items={[
+              { href: query({ who: 'all', page: 0 }), label: 'Everyone', active: who === 'all' },
+              { href: query({ who: 'tutor', page: 0 }), label: 'Tutors', active: who === 'tutor' },
+              { href: query({ who: 'parent', page: 0 }), label: 'Parents', active: who === 'parent' },
+            ]}
+          />
         </div>
 
         {/* One GET form, so every view is a URL that can be bookmarked. */}
-        <form className="flex flex-wrap items-center gap-2">
+        <form className="grid grid-cols-2 items-center gap-2 lg:flex">
           {who !== 'all' && <input type="hidden" name="who" value={who} />}
           <input
             name="q"
             defaultValue={q}
             aria-label="Search conversations"
             placeholder="Search name, phone or Telegram id"
-            className="w-64 rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-sm placeholder:text-neutral-400 focus:border-neutral-900 focus:outline-none"
+            className={`col-span-2 lg:!w-72 ${inputClass}`}
           />
           <select
             name="spoke"
             defaultValue={spoke}
             aria-label="Who spoke last"
-            className="rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-sm focus:border-neutral-900 focus:outline-none"
+            className={`lg:!w-auto ${inputClass}`}
           >
             <option value="">Anyone spoke last</option>
             <option value="them">They spoke last</option>
           </select>
-          <Button variant="secondary" size="sm">Apply</Button>
+          <Button variant="secondary">Show</Button>
           {filtered && (
-            <Link href="/dashboard/inbox" className="text-xs text-neutral-500 underline underline-offset-2">
+            <Link href="/dashboard/inbox" className={buttonClass('ghost')}>
               Clear
             </Link>
           )}
@@ -117,30 +119,30 @@ export default async function InboxPage({
           <Rows>
             {threads.map((t) => (
               <LinkRow key={t.telegramId} href={`/dashboard/inbox/${t.telegramId}`}>
-                <div className="min-w-0 grow">
-                  <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                <div className="min-w-0 grow basis-52">
+                  <p className="flex flex-wrap items-center gap-2 font-semibold">
                     {t.name}
                     {t.who === 'tutor' && <Badge>Tutor</Badge>}
                     {t.who === 'parent' && <Badge tone="blue">Parent</Badge>}
                     {t.who === 'unknown' && <Badge tone="faded">Not in the system</Badge>}
                     {t.lastOperatorAt && (
-                      <span className="text-xs font-normal text-neutral-400">
+                      <span className="text-xs font-normal text-neutral-500">
                         you wrote {ago(t.lastOperatorAt)}
                       </span>
                     )}
                   </p>
-                  <p className="mt-0.5 truncate text-xs text-neutral-500">
-                    <span className="text-neutral-400">
+                  <p className="mt-0.5 line-clamp-2 break-words text-sm text-neutral-600">
+                    <span className="text-neutral-500">
                       {t.lastDirection === 'in' ? 'Them: ' : 'Bot: '}
                     </span>
-                    {t.lastText || <span className="italic text-neutral-400">no words — a tap or a file</span>}
+                    {t.lastText || <span className="italic text-neutral-500">no words — a tap or a file</span>}
                   </p>
-                  <p className="mt-0.5 text-xs text-neutral-400">
-                    {t.inboundCount + t.outboundCount} messages
+                  <p className="mt-0.5 text-xs text-neutral-500">
+                    {t.inboundCount + t.outboundCount} message{t.inboundCount + t.outboundCount === 1 ? '' : 's'}
                     {t.phone ? ` · ${t.phone}` : ''}
                   </p>
                 </div>
-                <span className="shrink-0 text-xs text-neutral-400">{ago(t.lastAt)}</span>
+                <span className="shrink-0 text-xs text-neutral-500">{ago(t.lastAt)}</span>
               </LinkRow>
             ))}
           </Rows>
@@ -148,18 +150,18 @@ export default async function InboxPage({
       )}
 
       {total > PAGE && (
-        <div className="flex items-center justify-between text-xs text-neutral-500">
+        <div className="flex items-center justify-between text-sm text-neutral-500">
           <span>
             {pageNumber * PAGE + 1}–{pageNumber * PAGE + threads.length} of {total}
           </span>
           <span className="flex gap-3">
             {pageNumber > 0 && (
-              <Link href={query({ page: pageNumber - 1 })} className="underline underline-offset-2">
+              <Link href={query({ page: pageNumber - 1 })} className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4">
                 Newer
               </Link>
             )}
             {pageNumber < lastPage && (
-              <Link href={query({ page: pageNumber + 1 })} className="underline underline-offset-2">
+              <Link href={query({ page: pageNumber + 1 })} className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4">
                 Older
               </Link>
             )}
@@ -170,17 +172,3 @@ export default async function InboxPage({
   )
 }
 
-function Tab({ href, active, children }: { href: string; active: boolean; children: React.ReactNode }) {
-  return (
-    <Link
-      href={href}
-      className={`rounded-md px-3 py-1.5 text-xs transition-colors ${
-        active
-          ? 'bg-neutral-900 font-medium text-white'
-          : 'border border-neutral-200 bg-white text-neutral-600 hover:bg-neutral-50'
-      }`}
-    >
-      {children}
-    </Link>
-  )
-}

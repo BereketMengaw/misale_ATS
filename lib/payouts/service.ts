@@ -33,6 +33,7 @@ export async function createPayoutForInvoice(invoiceId: number): Promise<number 
     .select('id, placement_id, gross_cents, commission_cents, net_cents, status, placements(candidate_id)')
     .eq('id', invoiceId)
     .maybeSingle()
+    .throwOnError()
 
   if (!inv || inv.status !== 'paid') return null
 
@@ -63,10 +64,8 @@ export async function createPayoutForInvoice(invoiceId: number): Promise<number 
     .select('id')
     .maybeSingle()
 
-  if (error) {
-    console.error('createPayoutForInvoice failed', error)
-    return null
-  }
+  // The tutor's money. Said out loud, so it is tried again.
+  if (error) throw new Error(`The tutor's payout was not created: ${error.message}`)
 
   await releaseContactsIfDue(inv.placement_id)
   return data?.id ?? null
@@ -82,6 +81,7 @@ export async function releaseContactsIfDue(placementId: number): Promise<boolean
 
   const { data: setting } = await db
     .from('settings').select('value').eq('key', 'contact_release').maybeSingle()
+    .throwOnError()
   const rule = (setting?.value as { rule?: string } | null)?.rule ?? 'after_first_payment'
   if (rule !== 'after_first_payment') return false
 
@@ -90,6 +90,7 @@ export async function releaseContactsIfDue(placementId: number): Promise<boolean
     .select('id, contacts_released_at, first_paid_at, candidates(chat_id, full_name, phone), clients(id, full_name, phone), job_posts(subject, grade, area, days_per_week)')
     .eq('id', placementId)
     .maybeSingle()
+    .throwOnError()
   if (!p || p.contacts_released_at) return false
 
   const tutor = p.candidates as unknown as { chat_id: number | null; full_name: string | null; phone: string | null } | null
@@ -97,7 +98,14 @@ export async function releaseContactsIfDue(placementId: number): Promise<boolean
   const job = p.job_posts as unknown as { subject: string; grade: string; area: string; days_per_week: number } | null
 
   const now = new Date().toISOString()
-  await db.from('placements').update({ first_paid_at: p.first_paid_at ?? now, contacts_released_at: now }).eq('id', placementId)
+  const { data: released } = await db
+    .from('placements')
+    .update({ first_paid_at: p.first_paid_at ?? now, contacts_released_at: now })
+    .eq('id', placementId)
+    .is('contacts_released_at', null)
+    .select('id')
+    .throwOnError()
+  if (!released.length) return false
 
   // The tutor gets the parent's number over Telegram, where length is free.
   if (client?.phone) {
@@ -140,12 +148,18 @@ export async function markPayoutPaid(payoutId: number, txnRef: string | null): P
     .select('id, net_cents, status, candidates(chat_id)')
     .eq('id', payoutId)
     .maybeSingle()
+    .throwOnError()
   if (!payout || payout.status === 'paid') return
 
-  await db
+  // Claimed, so a double tap tells the tutor once.
+  const { data: paid } = await db
     .from('payouts')
     .update({ status: 'paid', paid_at: new Date().toISOString(), txn_ref: txnRef })
     .eq('id', payoutId)
+    .neq('status', 'paid')
+    .select('id')
+    .throwOnError()
+  if (!paid.length) return
 
   const chatId = (payout.candidates as unknown as { chat_id: number | null } | null)?.chat_id ?? null
   await tell(

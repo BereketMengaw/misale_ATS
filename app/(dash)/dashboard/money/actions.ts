@@ -1,11 +1,25 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { generateMonth, markInvoicePaid, queueInvoiceMessage } from '@/lib/invoices/service'
+import type { ActionState } from '@/components/ui/action-form'
+import { currentOperator, NOT_OPERATOR } from '@/lib/auth/operator'
+import {
+  generateMonth, markInvoicePaid, queueAllDrafts, queueInvoiceMessage,
+  type FlaggedInvoice, type QueueAllResult, type SkippedInvoice,
+} from '@/lib/invoices/service'
+import { parsePeriod } from '@/lib/money/invoice'
 
-export type GenerateState = { error?: string; ok?: string }
+export type GenerateState = {
+  error?: string
+  ok?: string
+  /** Who was not billed and why, to list with a link to each job. */
+  skipped?: SkippedInvoice[]
+  /** Billed in full though lessons did not run the whole month. */
+  flagged?: FlaggedInvoice[]
+}
 
 export async function generateInvoices(_prev: GenerateState, formData: FormData): Promise<GenerateState> {
+  if (!(await currentOperator())) return NOT_OPERATOR
   const period = String(formData.get('period') ?? '').trim()
   const result = await generateMonth(period)
   if (result.error) return { error: result.error }
@@ -17,11 +31,44 @@ export async function generateInvoices(_prev: GenerateState, formData: FormData)
   return {
     ok:
       `${result.created} invoice${result.created === 1 ? '' : 's'} created` +
-      (skipped ? ` · ${skipped} skipped` : ''),
+      (skipped ? ` · ${skipped} skipped` : '') +
+      (result.flagged.length ? ` · ${result.flagged.length} to check before sending` : ''),
+    skipped: result.skipped,
+    flagged: result.flagged,
+  }
+}
+
+export type QueueAllState = ActionState & { left?: QueueAllResult['left'] }
+
+/** Every draft invoice, or one month's if `period` is given. */
+export async function queueAllInvoices(_prev: QueueAllState, formData: FormData): Promise<QueueAllState> {
+  if (!(await currentOperator())) return NOT_OPERATOR
+  const period = String(formData.get('period') ?? '').trim() || null
+  if (period && !parsePeriod(period)) return { error: 'That is not a month.' }
+
+  let result: QueueAllResult
+  try {
+    result = await queueAllDrafts(period)
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) }
+  }
+  revalidatePath('/dashboard/money')
+  revalidatePath('/dashboard')
+
+  const { queued, telegram, left } = result
+  if (queued + telegram + left.length === 0) return { ok: 'No invoices are waiting.' }
+  return {
+    ok: [
+      queued > 0 ? `${queued} added to To send.` : '',
+      telegram > 0 ? `${telegram} sent on Telegram.` : '',
+      left.length > 0 ? `${left.length} left for you to check.` : '',
+    ].filter(Boolean).join(' '),
+    left,
   }
 }
 
 export async function queueMessage(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const invoiceId = Number(formData.get('invoiceId'))
   const chase = formData.get('chase') === '1'
   if (invoiceId) await queueInvoiceMessage(invoiceId, chase)
@@ -30,6 +77,7 @@ export async function queueMessage(formData: FormData): Promise<void> {
 }
 
 export async function markPaid(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const invoiceId = Number(formData.get('invoiceId'))
   if (invoiceId) await markInvoicePaid(invoiceId, 'operator')
   revalidatePath('/dashboard/money')
@@ -38,6 +86,7 @@ export async function markPaid(formData: FormData): Promise<void> {
 
 /** Attach an unmatched payment to an invoice. One tap. */
 export async function attachToInvoice(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const paymentId = Number(formData.get('paymentId'))
   const invoiceId = Number(formData.get('invoiceId'))
   if (!paymentId || !invoiceId) return
@@ -50,6 +99,7 @@ export async function attachToInvoice(formData: FormData): Promise<void> {
 
 /** Not money for us — a refund, or a transfer between the operator's accounts. */
 export async function dismiss(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const paymentId = Number(formData.get('paymentId'))
   if (!paymentId) return
 
@@ -61,6 +111,7 @@ export async function dismiss(formData: FormData): Promise<void> {
 
 /** The operator has actually sent the tutor their money. */
 export async function payTutor(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const payoutId = Number(formData.get('payoutId'))
   const txnRef = String(formData.get('txnRef') ?? '').trim() || null
   if (!payoutId) return
@@ -84,6 +135,7 @@ export async function payTutor(formData: FormData): Promise<void> {
  * must not leave the building.
  */
 export async function askPrepayment(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const prepaymentId = Number(formData.get('prepaymentId'))
   const chase = formData.get('chase') === '1'
   if (!prepaymentId) return
@@ -95,6 +147,7 @@ export async function askPrepayment(formData: FormData): Promise<void> {
 }
 
 export async function markPrepaymentSettled(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const prepaymentId = Number(formData.get('prepaymentId'))
   if (!prepaymentId) return
 
@@ -106,6 +159,7 @@ export async function markPrepaymentSettled(formData: FormData): Promise<void> {
 
 /** Not owed after all. Recorded, not deleted — the books still explain themselves. */
 export async function waiveCharge(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const prepaymentId = Number(formData.get('prepaymentId'))
   if (!prepaymentId) return
 
@@ -117,6 +171,7 @@ export async function waiveCharge(formData: FormData): Promise<void> {
 
 /** Attach an unmatched payment to a tutor's pre-payment instead of an invoice. */
 export async function attachToPrepayment(formData: FormData): Promise<void> {
+  if (!(await currentOperator())) return
   const paymentId = Number(formData.get('paymentId'))
   const prepaymentId = Number(formData.get('prepaymentId'))
   if (!paymentId || !prepaymentId) return
@@ -137,6 +192,7 @@ export type RaiseState = { error?: string; ok?: string }
  * would otherwise never be noticed. Safe to press twice.
  */
 export async function raisePrepayments(_prev: RaiseState, _formData: FormData): Promise<RaiseState> {
+  if (!(await currentOperator())) return NOT_OPERATOR
   const { raiseMissingPrepayments } = await import('@/lib/prepayments/service')
   const result = await raiseMissingPrepayments()
 

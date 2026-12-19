@@ -11,24 +11,28 @@ export function LoginForm({ next }: { next: string }) {
   return (
     <form action={action} className="mt-6 space-y-3">
       <input type="hidden" name="next" value={next} />
+      <label className="block text-sm font-semibold">
+        Email
       <input
         name="email"
         type="email"
         autoComplete="username"
-        placeholder="Email"
         required
-        className={inputClass}
+        className={`mt-1 font-normal ${inputClass}`}
       />
+      </label>
+      <label className="block text-sm font-semibold">
+        Password
       <input
         name="password"
         type="password"
         autoComplete="current-password"
-        placeholder="Password"
         required
-        className={inputClass}
+        className={`mt-1 font-normal ${inputClass}`}
       />
-      {state?.error && <p className="text-sm text-red-600">{state.error}</p>}
-      <Button variant="primary" pendingLabel="Signing in…" className="w-full">
+      </label>
+      {state?.error && <p className="text-sm font-medium text-red-700" role="alert">{state.error}</p>}
+      <Button variant="next" size="lg" pendingLabel="Signing in…" className="w-full">
         Sign in
       </Button>
     </form>

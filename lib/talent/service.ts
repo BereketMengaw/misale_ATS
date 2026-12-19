@@ -1,3 +1,4 @@
+import { requireOperator } from '@/lib/auth/operator'
 import { InlineKeyboard, GrammyError } from 'grammy'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { getBot } from '@/lib/bot/bot'
@@ -6,6 +7,7 @@ import { rank, type RankableJob } from '@/lib/scoring/rank'
 import { rankingWeights } from '@/lib/scoring/board'
 import { split } from '@/lib/money/commission'
 import { DEFAULT_RULES, selectForDm, type MatchRules, type PoolCandidate, type Skipped } from './select'
+import { allRows } from '@/lib/supabase/rows'
 import type { Availability } from '@/lib/candidates/availability'
 
 const PERIOD: Record<string, string> = {
@@ -33,6 +35,7 @@ export function talentDm(job: {
 async function matchRules(): Promise<MatchRules> {
   const { data } = await supabaseAdmin()
     .from('settings').select('value').eq('key', 'talent_match').maybeSingle()
+    .throwOnError()
   const v = (data?.value ?? {}) as Partial<{ min_score: number; max_per_job: number; cooldown_days: number }>
   return {
     minScore: v.min_score ?? DEFAULT_RULES.minScore,
@@ -49,14 +52,21 @@ export type PoolPreview = {
   rules: MatchRules
 }
 
+type PoolRow = {
+  id: number; full_name: string | null; chat_id: number | null; subjects: string[] | null
+  grades: string[] | null; area: string | null; availability: Availability | null
+  experience: string | null; education: string | null; gender: string | null; rating: number | null
+}
+
 /** Who would be messaged, and why the rest would not be. Sends nothing. */
 export async function previewPool(jobId: number): Promise<PoolPreview | null> {
+  await requireOperator()
   const db = supabaseAdmin()
 
   const [{ data: job }, weights, rules] = await Promise.all([
     db.from('job_posts')
       .select('id, subject, grade, area, days_per_week, gender_pref, status')
-      .eq('id', jobId).maybeSingle(),
+      .eq('id', jobId).maybeSingle().throwOnError(),
     rankingWeights(),
     matchRules(),
   ])
@@ -67,37 +77,37 @@ export async function previewPool(jobId: number): Promise<PoolPreview | null> {
     daysPerWeek: job.days_per_week, genderPref: job.gender_pref,
   }
 
-  const [{ data: candidates }, { data: applied }, { data: matched }] = await Promise.all([
-    db.from('candidates')
-      .select('id, full_name, chat_id, subjects, grades, area, availability, experience, education, gender, rating')
-      .eq('status', 'active'),
-    db.from('applications').select('candidate_id').eq('job_post_id', jobId),
-    db.from('talent_matches').select('candidate_id').eq('job_post_id', jobId),
+  const [candidates, applied, matched, lastDms] = await Promise.all([
+    allRows<PoolRow>((from, to) =>
+      db.from('candidates')
+        .select('id, full_name, chat_id, subjects, grades, area, availability, experience, education, gender, rating')
+        .eq('status', 'active').order('id').range(from, to)),
+    allRows<{ candidate_id: number }>((from, to) =>
+      db.from('applications').select('candidate_id').eq('job_post_id', jobId).order('id').range(from, to)),
+    allRows<{ candidate_id: number }>((from, to) =>
+      db.from('talent_matches').select('candidate_id').eq('job_post_id', jobId).order('id').range(from, to)),
+    // One query for everyone's last DM, rather than one per candidate.
+    allRows<{ candidate_id: number; sent_at: string }>((from, to) =>
+      db.from('talent_matches').select('candidate_id, sent_at').not('sent_at', 'is', null)
+        .order('sent_at', { ascending: false }).order('id').range(from, to)),
   ])
 
-  const hasApplied = new Set((applied ?? []).map((a) => a.candidate_id))
-  const alreadyMatched = new Set((matched ?? []).map((m) => m.candidate_id))
-
-  // One query for everyone's last DM, rather than one per candidate.
-  const { data: lastDms } = await db
-    .from('talent_matches')
-    .select('candidate_id, sent_at')
-    .not('sent_at', 'is', null)
-    .order('sent_at', { ascending: false })
+  const hasApplied = new Set(applied.map((a) => a.candidate_id))
+  const alreadyMatched = new Set(matched.map((m) => m.candidate_id))
 
   const lastDmBy = new Map<number, string>()
-  for (const row of lastDms ?? []) {
-    if (!lastDmBy.has(row.candidate_id)) lastDmBy.set(row.candidate_id, row.sent_at as string)
+  for (const row of lastDms) {
+    if (!lastDmBy.has(row.candidate_id)) lastDmBy.set(row.candidate_id, row.sent_at)
   }
 
   const names = new Map<number, string>()
-  const pool: PoolCandidate[] = (candidates ?? []).map((c) => {
+  const pool: PoolCandidate[] = candidates.map((c) => {
     names.set(c.id, c.full_name ?? 'Unnamed')
     const r = rank(
       rankable,
       {
         subjects: c.subjects ?? [], grades: c.grades ?? [], area: c.area,
-        availability: c.availability as Availability | null,
+        availability: c.availability,
         experience: c.experience, education: c.education, rating: c.rating, gender: c.gender,
       },
       weights,
@@ -137,6 +147,7 @@ export async function sendTalentDms(jobId: number): Promise<SendResult> {
     .select('subject, grade, area, days_per_week, rate_amount, rate_period, commission_percent')
     .eq('id', jobId)
     .maybeSingle()
+    .throwOnError()
   if (!job) return { sent: 0, failed: 0, error: 'Job not found.' }
 
   const text = talentDm({
@@ -151,6 +162,7 @@ export async function sendTalentDms(jobId: number): Promise<SendResult> {
   for (const c of preview.chosen) {
     const { data: candidate } = await db
       .from('candidates').select('chat_id').eq('id', c.candidateId).maybeSingle()
+      .throwOnError()
     if (!candidate?.chat_id) { failed++; continue }
 
     let error: string | null = null
@@ -167,7 +179,7 @@ export async function sendTalentDms(jobId: number): Promise<SendResult> {
       failed++
     }
 
-    await db.from('talent_matches').upsert(
+    const { error: recordError } = await db.from('talent_matches').upsert(
       {
         job_post_id: jobId,
         candidate_id: c.candidateId,
@@ -177,6 +189,10 @@ export async function sendTalentDms(jobId: number): Promise<SendResult> {
       },
       { onConflict: 'job_post_id,candidate_id' },
     )
+    // Nothing would stop the next run asking this tutor again, so stop here.
+    if (recordError) {
+      return { sent, failed, error: `Stopped: a message could not be recorded (${recordError.message}).` }
+    }
   }
 
   return { sent, failed }
@@ -190,4 +206,5 @@ export async function markTalentApplied(jobId: number, candidateId: number): Pro
     .eq('job_post_id', jobId)
     .eq('candidate_id', candidateId)
     .is('applied_at', null)
+    .throwOnError()
 }

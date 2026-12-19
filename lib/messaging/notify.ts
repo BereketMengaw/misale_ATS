@@ -31,6 +31,7 @@ export async function notifyClient(
     .select('id, full_name, phone, telegram_id')
     .eq('id', clientId)
     .maybeSingle()
+    .throwOnError()
 
   if (!client) return { via: 'nowhere' }
 
@@ -66,18 +67,34 @@ export async function notifyClient(
   return error ? { via: 'nowhere' } : { via: 'queue' }
 }
 
-/** Links a Telegram account to a client, when they tap the connect link. */
-export async function connectParent(clientId: number, telegramId: number): Promise<'connected' | 'already' | 'unknown'> {
+export type ParentConnect =
+  | { outcome: 'connected'; name: string }
+  | { outcome: 'already' }
+  | { outcome: 'refused' }
+
+/**
+ * Links a Telegram account to a client, when they tap the connect link.
+ *
+ * The first account to open it keeps it. Nothing here replaces a linked
+ * account, because that would hand the family's bills to whoever came second.
+ * The operator unlinks first, and that ends the old link too.
+ */
+export async function connectParent(token: string, telegramId: number): Promise<ParentConnect> {
   const db = supabaseAdmin()
 
+  const { data: linked, error } = await db
+    .from('clients')
+    .update({ telegram_id: telegramId })
+    .eq('connect_token', token)
+    .is('telegram_id', null)
+    .select('full_name')
+    .maybeSingle()
+  // Unique: this account already belongs to another parent.
+  if (error?.code === '23505') return { outcome: 'refused' }
+  if (error) throw new Error(error.message)
+  if (linked) return { outcome: 'connected', name: linked.full_name }
+
   const { data: client } = await db
-    .from('clients').select('id, telegram_id').eq('id', clientId).maybeSingle()
-  if (!client) return 'unknown'
-
-  if (client.telegram_id && Number(client.telegram_id) === telegramId) return 'already'
-
-  const { error } = await db
-    .from('clients').update({ telegram_id: telegramId }).eq('id', clientId)
-
-  return error ? 'unknown' : 'connected'
+    .from('clients').select('telegram_id').eq('connect_token', token).maybeSingle().throwOnError()
+  return { outcome: Number(client?.telegram_id) === telegramId ? 'already' : 'refused' }
 }

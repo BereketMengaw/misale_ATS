@@ -1,3 +1,4 @@
+import { requireOperator } from '@/lib/auth/operator'
 import { GrammyError } from 'grammy'
 import { supabaseAdmin } from '@/lib/supabase/admin'
 import { getBot } from '@/lib/bot/bot'
@@ -67,8 +68,8 @@ async function identify(telegramIds: number[]): Promise<Map<number, Person>> {
 
   const db = supabaseAdmin()
   const [{ data: tutors }, { data: parents }] = await Promise.all([
-    db.from('candidates').select('id, full_name, phone, telegram_id').in('telegram_id', telegramIds),
-    db.from('clients').select('id, full_name, phone, telegram_id').in('telegram_id', telegramIds),
+    db.from('candidates').select('id, full_name, phone, telegram_id').in('telegram_id', telegramIds).throwOnError(),
+    db.from('clients').select('id, full_name, phone, telegram_id').in('telegram_id', telegramIds).throwOnError(),
   ])
 
   // Parents second, so that in the vanishingly rare case of one person being
@@ -125,7 +126,7 @@ async function filterIds(who: string, needle: string): Promise<number[] | null> 
   const build = (table: 'candidates' | 'clients') => {
     let q = db.from(table).select('telegram_id').not('telegram_id', 'is', null)
     if (search) q = q.or(search)
-    return q.limit(MAX_FILTER_IDS)
+    return q.limit(MAX_FILTER_IDS).throwOnError()
   }
 
   const [tutors, parents] = await Promise.all([
@@ -163,6 +164,7 @@ export async function listThreads(opts: {
   theySpokeLast?: boolean
   page?: number
 }): Promise<ThreadList> {
+  await requireOperator()
   const needle = (opts.q ?? '').trim()
   const who = opts.who ?? 'all'
   const page = Math.max(0, opts.page ?? 0)
@@ -229,6 +231,7 @@ export type Thread = {
 const THREAD_LIMIT = 300
 
 export async function loadThread(telegramId: number): Promise<Thread> {
+  await requireOperator()
   const db = supabaseAdmin()
 
   try {
@@ -268,6 +271,7 @@ export async function loadThread(telegramId: number): Promise<Thread> {
         .not('sent_at', 'is', null)
         .order('sent_at', { ascending: false })
         .limit(THREAD_LIMIT)
+        .throwOnError()
 
       lines = withSms(
         lines,
@@ -306,7 +310,13 @@ export async function sendManual(args: {
   text: string
 }): Promise<SendResult> {
   const text = args.text.trim()
-  const person = await whoIs(args.telegramId)
+  let person: Person
+  try {
+    person = await whoIs(args.telegramId)
+  } catch {
+    // The rules differ for a parent, so a guess could send the wrong language.
+    return { ok: false, error: 'Could not check who this is. Try again.' }
+  }
 
   const problem = checkManualMessage(person.who, text)
   if (problem) return { ok: false, error: problem.message }
